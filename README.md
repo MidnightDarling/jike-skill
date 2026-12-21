@@ -77,9 +77,9 @@ jike auth --out tokens.json
 jike --token-file tokens.json feed
 export JIKE_TOKEN_FILE="tokens.json"
 
-# 2B. Alternative for interactive shells: environment variables
-export JIKE_ACCESS_TOKEN="YOUR_ACCESS_TOKEN"
-export JIKE_REFRESH_TOKEN="YOUR_REFRESH_TOKEN"
+# 2B. Alternatively, skip 2A and set both variables in your shell.
+# export JIKE_ACCESS_TOKEN="YOUR_ACCESS_TOKEN"
+# export JIKE_REFRESH_TOKEN="YOUR_REFRESH_TOKEN"
 
 # 3. Browse your feed / 刷关注流
 jike feed
@@ -91,24 +91,21 @@ jike search --keyword "AI"
 jike post --content "Hello world"
 ```
 
-For shared machines, avoid passing tokens via `--access-token` or `--refresh-token` (including `--access-token=...`), as process arguments can be visible to other local users.
+Use one credential source per command. Pass the same path to `auth --out` and `--token-file` or `JIKE_TOKEN_FILE`, including any spaces in the filename. On shared machines, avoid passing tokens via `--access-token` or `--refresh-token` (including `--access-token=...`), as process arguments can be visible to other local users.
 
 ### Python SDK
+
+For an interactive QR login in Python, use `from jike import authenticate` and `tokens = authenticate()`. After a CLI login with `jike auth --out tokens.json`, reuse the file from the same directory. A successful refresh updates that file.
 
 ```python
 from pathlib import Path
 import requests
-from jike import JikeClient, TokenPair, authenticate
+from jike import JikeClient
 from jike.types import load_token_file, save_token_file
 
-# First time: interactive QR login (CLI-oriented; exits on timeout)
-# tokens = authenticate()
-# Or reuse saved tokens from disk / environment:
-token_path = Path("~/tokens.json").expanduser()
+token_path = Path("tokens.json")
 tokens = load_token_file(token_path)
-# tokens = TokenPair(access_token=os.environ["JIKE_ACCESS_TOKEN"], refresh_token=os.environ["JIKE_REFRESH_TOKEN"])
 
-# Optional: pass a single-thread requests.Session for connection pooling & persist rotated tokens on 401
 with requests.Session() as session:
     client = JikeClient(
         tokens,
@@ -123,6 +120,17 @@ with requests.Session() as session:
     )
     results = client.search(keyword="AI")
     profile = client.profile(username="someone")
+```
+
+If you already have both environment variables, this standalone example keeps refreshed tokens in memory.
+
+```python
+import os
+from jike import JikeClient, TokenPair
+
+tokens = TokenPair(os.environ["JIKE_ACCESS_TOKEN"], os.environ["JIKE_REFRESH_TOKEN"])
+client = JikeClient(tokens)
+feed = client.feed(limit=20)
 ```
 
 ---
@@ -172,6 +180,8 @@ jike export --username YOUR_USERNAME \
 ```
 
 Both `jike export` and `scripts/export.py` share the exact same hardened implementation and automatically read `--token-file` / `JIKE_TOKEN_FILE` or `JIKE_ACCESS_TOKEN` + `JIKE_REFRESH_TOKEN`. Defaults: `--output` (`-o`) writes `<safe_stem>_jike_export.md` (or `-o -` for `stdout`), `--images-dir` writes `<safe_stem>_images`, and `--json-dump` writes `<stem>.json` alongside `.md` outputs.
+
+Default filenames encode uppercase letters and punctuation so `Day`, `day` and `day.room` remain distinct even on case-insensitive disks. For example, `Day` becomes `%44ay`. If a default name conflicts with an older archive, choose a separate path with `-o`. On POSIX, replacing an export respects both its prior permissions and the current umask.
 
 Features / 功能:
 - **Single-client pooled pagination** — Reuses one `JikeClient` over a `requests.Session`, deduplicates post IDs, and detects non-advancing cursors before checkpoint writes / 单实例连接池翻页、按 ID 去重并防游标死循环

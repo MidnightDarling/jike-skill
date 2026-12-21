@@ -106,10 +106,48 @@ def test_p1_1_rejects_mixed_or_partial_credentials(tmp_path, monkeypatch):
         assert exc2.value.code == 2
 
 
+@pytest.mark.parametrize("source", ["flag", "environment"])
+def test_token_filename_is_literal_through_login_and_refresh(tmp_path, monkeypatch, source):
+    monkeypatch.chdir(tmp_path)
+    other = Path("personal.json")
+    chosen = Path(" personal.json")
+    save_token_file(other, TokenPair("other", "other-refresh"))
+    original = other.read_bytes()
+    with patch("jike.auth.authenticate", return_value=TokenPair("chosen", "chosen-refresh")):
+        with patch.object(sys, "argv", ["jike", "auth", "--out", chosen.name]):
+            jike_main()
+
+    monkeypatch.delenv("JIKE_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("JIKE_REFRESH_TOKEN", raising=False)
+    args = ["--token-file", chosen.name]
+    if source == "environment":
+        monkeypatch.setenv("JIKE_TOKEN_FILE", chosen.name)
+        args = []
+    with (
+        patch.object(sys, "argv", ["jike", *args, "post", "--content", "offline"]),
+        patch("jike.client.requests.request", side_effect=[_resp(401), _resp(200, {})]) as send,
+        patch("jike.auth.requests.post", return_value=_resp(200, TokenPair("new", "new-ref").to_dict())) as refresh,
+    ):
+        jike_main()
+
+    assert [c.kwargs["headers"]["x-jike-access-token"] for c in send.call_args_list] == ["chosen", "new"]
+    assert refresh.call_args.kwargs["headers"]["x-jike-refresh-token"] == "chosen-refresh"
+    assert load_token_file(chosen) == TokenPair("new", "new-ref")
+    assert other.read_bytes() == original
+
+
 # ── P1-2: Bad page rejection, intact artifacts/checkpoint, and resume ────
 
 
-def test_p1_2_bad_page_preserves_existing_archive_and_resumes_cleanly(tmp_path, monkeypatch):
+@pytest.mark.parametrize("bad_page", [
+    {"success": False, "data": None},
+    {"success": False, "data": []},
+    {"data": [None]},
+    {"data": [{"id": "p2"}], "loadMoreKey": False},
+    {"data": [], "loadMoreKey": 0},
+    {"data": [], "loadMoreKey": []},
+])
+def test_p1_2_bad_page_preserves_existing_archive_and_resumes_cleanly(tmp_path, monkeypatch, bad_page):
     monkeypatch.setattr("jike.export.RATE_LIMIT_DELAY", 0)
     tf = tmp_path / "tokens.json"
     save_token_file(tf, TokenPair("B_acc", "B_ref"))
@@ -120,14 +158,14 @@ def test_p1_2_bad_page_preserves_existing_archive_and_resumes_cleanly(tmp_path, 
     out_md.write_text("EXISTING FULL ARCHIVE", encoding="utf-8")
     out_json.write_text('[{"id": "old_complete"}]', encoding="utf-8")
 
-    # Run 1: page 1 succeeds with cursor "c1", page 2 returns HTTP 200 {"success": false, "data": null}
+    # Run 1: page 1 succeeds with cursor "c1", page 2 has HTTP 200 but an invalid payload.
     with patch("jike.export.requests.Session") as mock_sess_cls:
         sess = MagicMock()
         mock_sess_cls.return_value.__enter__.return_value = sess
         sess.request.side_effect = [
             _resp(200, {"user": {"username": "demo", "screenName": "Demo"}}),
             _resp(200, {"data": [{"id": "p1", "createdAt": "2026-01-01T00:00:00Z", "content": "one"}], "loadMoreKey": "c1"}),
-            _resp(200, {"success": False, "data": None}),
+            _resp(200, bad_page),
         ]
         with patch.object(
             sys,
@@ -194,6 +232,7 @@ def test_p1_2_bad_page_preserves_existing_archive_and_resumes_cleanly(tmp_path, 
         ):
             jike_main()
 
+    assert sess2.request.call_args.kwargs["json"]["loadMoreKey"] == "c1"
     dumped = json.loads(out_json.read_text(encoding="utf-8"))
     assert [p["id"] for p in dumped] == ["p1", "p2"]
     final_ckpt = json.loads(ckpt.read_text(encoding="utf-8"))
@@ -202,6 +241,26 @@ def test_p1_2_bad_page_preserves_existing_archive_and_resumes_cleanly(tmp_path, 
     md_text = out_md.read_text(encoding="utf-8")
     assert md_text.count("`ID: p1`") == 1
     assert md_text.count("`ID: p2`") == 1
+
+
+@pytest.mark.parametrize("cursor", [False, 0, [], True, 42, ["invalid"]])
+def test_invalid_resume_cursor_preserves_all_artifacts(tmp_path, monkeypatch, cursor):
+    monkeypatch.chdir(tmp_path)
+    save_token_file("auth.json", TokenPair("acc", "ref"))
+    checkpoint = {"username": "demo", "posts": [{"id": "p1"}], "loadMoreKey": cursor}
+    originals = {"cp.json": json.dumps(checkpoint), "copy.md": "old archive", "copy.json": '[{"id":"old"}]'}
+    for name, content in originals.items():
+        Path(name).write_text(content, encoding="utf-8")
+    args = ["jike", "--token-file", "auth.json", "export", "--username", "demo",
+            "-o", "copy.md", "--json-dump", "--checkpoint", "cp.json", "--resume"]
+    with patch.object(sys, "argv", args), patch("requests.Session.request") as send:
+        send.side_effect = [_resp(200, {"user": {"username": "demo"}}), _resp(200, {"data": []})]
+        with pytest.raises(SystemExit) as exc:
+            jike_main()
+    assert exc.value.code == 1
+    assert all("listMore" not in call.args[1] for call in send.call_args_list)
+    for name, content in originals.items():
+        assert Path(name).read_bytes() == content.encode()
 
 
 def test_p1_2_empty_page_with_new_cursor_continues_and_bad_checkpoint_fails(tmp_path, monkeypatch):
@@ -298,8 +357,9 @@ def test_p1_3_four_similar_usernames_coexist_without_collision(mock_img_get, tmp
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file mode & umask test")
+@pytest.mark.parametrize("existing_mode", [None, 0o640, 0o644])
 @patch("jike.export_utils.requests.get")
-def test_p1_4_export_respects_umask_077_and_preserves_existing_0600(mock_img_get, tmp_path):
+def test_p1_4_export_respects_umask_077_and_preserves_existing_0600(mock_img_get, tmp_path, existing_mode):
     tf = tmp_path / "cred.json"
     save_token_file(tf, TokenPair("acc", "ref"))
     assert stat.S_IMODE(tf.stat().st_mode) == 0o600
@@ -317,6 +377,10 @@ def test_p1_4_export_respects_umask_077_and_preserves_existing_0600(mock_img_get
     json_out = tmp_path / "u077.json"
     ckpt_out = tmp_path / "u077.ckpt.json"
     imgs_dir = tmp_path / "u077_imgs"
+    if existing_mode is not None:
+        for archive in (md_out, json_out, ckpt_out):
+            archive.write_text("previous", encoding="utf-8")
+            archive.chmod(existing_mode)
 
     old_umask = os.umask(0o077)
     try:

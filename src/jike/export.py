@@ -2,11 +2,13 @@
 
 import argparse
 import inspect
+from itertools import combinations
 import json
 from pathlib import Path
 import sys
 import time
 from typing import Any, Optional
+from unicodedata import normalize
 
 import requests
 
@@ -31,9 +33,14 @@ from .types import (
 )
 
 RATE_LIMIT_DELAY = 0.5
+Cursor = str | dict[str, Any] | None
 
 
-def _normalize_cursor(cursor: Any) -> Optional[Any]:
+def _normalize_cursor(cursor: object) -> Cursor:
+    if cursor is None:
+        return None
+    if not isinstance(cursor, (str, dict)):
+        raise ValueError("invalid loadMoreKey: expected a string, object or null")
     return cursor if cursor else None
 
 
@@ -52,15 +59,15 @@ def fetch_user_posts(
     username: str,
     at: str = "",
     rt: str = "",
-    load_more_key: Optional[Any] = None,
+    load_more_key: Cursor = None,
     client: Optional[JikeClient] = None,
 ) -> tuple[JikeResponse, str, str]:
     active = client or JikeClient(TokenPair(at, rt))
-    data = active.user_posts(username, limit=None, load_more_key=_normalize_cursor(load_more_key))
+    data = active.user_posts(username, limit=None, load_more_key=load_more_key)
     return data, active.tokens.access_token, active.tokens.refresh_token
 
 
-def _validate_posts_page(payload: Any) -> tuple[list[dict], Optional[Any]]:
+def _validate_posts_page(payload: Any) -> tuple[list[dict], Cursor]:
     if not isinstance(payload, dict):
         raise ValueError("invalid user_posts response: expected JSON object")
     if payload.get("success") is False:
@@ -73,7 +80,7 @@ def _validate_posts_page(payload: Any) -> tuple[list[dict], Optional[Any]]:
     return batch, _normalize_cursor(payload.get("loadMoreKey"))
 
 
-def _load_checkpoint(path: Path, username: str) -> tuple[list[dict], Optional[Any]]:
+def _load_checkpoint(path: Path, username: str) -> tuple[list[dict], Cursor]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -91,8 +98,8 @@ def _load_checkpoint(path: Path, username: str) -> tuple[list[dict], Optional[An
     return list(data["posts"]), _normalize_cursor(data["loadMoreKey"])
 
 
-def _save_checkpoint(path: Path, username: str, posts: list[dict], load_more_key: Optional[Any]) -> None:
-    payload = {"username": username, "posts": posts, "loadMoreKey": _normalize_cursor(load_more_key)}
+def _save_checkpoint(path: Path, username: str, posts: list[dict], load_more_key: Cursor) -> None:
+    payload = {"username": username, "posts": posts, "loadMoreKey": load_more_key}
     atomic_write(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
@@ -174,16 +181,39 @@ def fetch_all_posts(
         time.sleep(RATE_LIMIT_DELAY)
 
 
+def _same_destination(left: Path, right: Path) -> bool:
+    if left == right:
+        return True
+    if left.exists() and right.exists():
+        return left.samefile(right)
+    if normalize("NFC", str(left)).casefold() != normalize("NFC", str(right)).casefold():
+        return False
+
+    # Neither output needs to exist yet. Check an existing directory's spelling
+    # without creating probe files or assuming that all macOS volumes fold case.
+    for parent in left.parents:
+        alternate = parent.name.swapcase()
+        if alternate != parent.name and parent.is_dir():
+            alias = parent.with_name(alternate)
+            return alias.exists() and parent.samefile(alias)
+    return sys.platform == "darwin"
+
+
 def _ensure_distinct_paths(named_paths: list[tuple[str, Optional[Path]]]) -> None:
-    resolved_owners: dict[Path, str] = {}
-    for label, raw_path in named_paths:
-        if raw_path is None:
-            continue
-        canonical = raw_path.expanduser().resolve(strict=False)
-        existing_owner = resolved_owners.get(canonical)
-        if existing_owner is not None:
-            raise ValueError(f"conflicting file paths: {existing_owner} and {label} both resolve to {canonical}")
-        resolved_owners[canonical] = label
+    paths = [(label, path.resolve()) for label, path in named_paths if path is not None]
+    for (first, left), (second, right) in combinations(paths, 2):
+        if _same_destination(left, right):
+            raise ValueError(f"conflicting file paths: {first} and {second} refer to the same file")
+
+
+def _check_default_archive(path: Optional[Path]) -> None:
+    # Older releases left uppercase letters unescaped. A lowercase username
+    # must not take over such an archive on a case-insensitive filesystem.
+    if path is None or not path.exists():
+        return
+    name = normalize("NFC", path.name)
+    if not any(normalize("NFC", entry.name) == name for entry in path.parent.iterdir()):
+        raise ValueError(f"default name {path} aliases an older archive; choose a distinct --output")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -235,6 +265,9 @@ def main(argv: Optional[list[str]] = None) -> None:
     json_dump_path = json_path_for(output_path, username) if args.json_dump else None
 
     try:
+        if not args.output or output_path == "-":
+            _check_default_archive(markdown_file)
+            _check_default_archive(json_dump_path)
         _ensure_distinct_paths(
             [
                 ("--token-file", token_file),
@@ -243,7 +276,7 @@ def main(argv: Optional[list[str]] = None) -> None:
                 ("--checkpoint", checkpoint_path),
             ]
         )
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
     on_changed = (lambda updated: save_token_file(token_file, updated)) if token_file is not None else None

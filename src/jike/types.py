@@ -84,9 +84,11 @@ def resolve_target_mode(path: Path, explicit_mode: Optional[int] = None) -> Opti
         return None
     if explicit_mode is not None:
         return explicit_mode
+    # A replacement must respect both the original file and this run's umask.
+    mode = 0o666 & ~current_umask()
     if path.exists():
-        return stat.S_IMODE(path.stat().st_mode)
-    return 0o666 & ~current_umask()
+        mode &= stat.S_IMODE(path.stat().st_mode)
+    return mode
 
 
 def atomic_write_text(
@@ -181,7 +183,8 @@ def resolve_cli_tokens(
     if cached is not None:
         return cached
 
-    cli_file = _clean_opt(getattr(args, "token_file", None))
+    # Paths must match the literal filename used by auth --out, including spaces.
+    cli_file = args.token_file
     cli_acc = _clean_opt(getattr(args, "access_token", None))
     cli_ref = _clean_opt(getattr(args, "refresh_token", None))
 
@@ -216,7 +219,7 @@ def resolve_cli_tokens(
         return resolved
 
     # Fall back to environment sources (also all-or-nothing, never mixed)
-    env_file = (os.getenv("JIKE_TOKEN_FILE") or "").strip()
+    env_file = os.getenv("JIKE_TOKEN_FILE")
     env_acc = (os.getenv("JIKE_ACCESS_TOKEN") or "").strip()
     env_ref = (os.getenv("JIKE_REFRESH_TOKEN") or "").strip()
 

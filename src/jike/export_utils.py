@@ -47,11 +47,11 @@ def validate_username(username: str) -> str:
 
 
 def safe_filename_stem(username: str) -> str:
-    """Collision-free, filesystem-safe filename stem preserving Unicode letters, digits, and '_'."""
+    """Escape characters that would lose their identity on a case-insensitive volume."""
     valid = validate_username(username)
     parts: list[str] = []
     for idx, ch in enumerate(valid):
-        if ch.isalpha() or ch.isdigit() or ch == "_" or (ch == "-" and idx > 0):
+        if (ch.isalpha() and ch.casefold() == ch) or ch.isdigit() or ch == "_" or (ch == "-" and idx > 0):
             parts.append(ch)
         else:
             parts.extend(f"%{byte:02X}" for byte in ch.encode("utf-8"))

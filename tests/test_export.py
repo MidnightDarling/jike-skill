@@ -45,6 +45,21 @@ def test_validate_username_allows_unicode_and_dots():
     assert len(stems) == 5
 
 
+@pytest.mark.parametrize("pair", [("Day", "day"), ("Été", "été")])
+def test_default_filenames_are_distinct_even_after_case_folding(pair):
+    first, second = map(safe_filename_stem, pair)
+    assert first.casefold() != second.casefold()
+
+
+@pytest.mark.parametrize("cursor", [None, "", {}])
+def test_empty_cursor_of_a_supported_type_is_a_valid_last_page(cursor):
+    page = {"data": [{"id": "last"}], "loadMoreKey": cursor}
+    with patch("jike.export.fetch_user_posts", return_value=(page, "a", "r")) as fetch:
+        posts, _, _ = fetch_all_posts("demo", "a", "r")
+    assert posts == page["data"]
+    fetch.assert_called_once()
+
+
 def test_json_path_preserves_non_markdown_suffixes():
     assert json_path_for("notes.md", "alice") == Path("notes.json")
     assert json_path_for("notes.md.backup", "alice") == Path("notes.md.backup.json")
@@ -438,6 +453,70 @@ def test_export_main_with_token_file_and_json_dump(mock_prof, mock_all, tmp_path
 
     assert out_md.exists()
     assert (tmp_path / "alice.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("output", "extra_args"),
+    [
+        pytest.param("chosen.md", [], id="existing-token-case-alias"),
+        pytest.param("DAY.md", ["--checkpoint", "day.json"], id="new-checkpoint-case-alias"),
+        pytest.param("archive.md", [], id="existing-token-hardlink"),
+    ],
+)
+def test_export_checks_json_dump_aliases_before_io(output, extra_args, tmp_path, monkeypatch, capsys):
+    from jike.export import main as export_main
+
+    monkeypatch.chdir(tmp_path)
+    token = Path("Chosen.json")
+    token.write_bytes(b'{"access_token":"test-a","refresh_token":"test-r"}')
+    hardlink = output == "archive.md"
+    if hardlink:
+        Path("archive.json").hardlink_to(token)
+
+    before = {p: p.read_bytes() for p in tmp_path.iterdir()}
+    args = ["--token-file", str(token), "--username", "demo", "-o", output,
+            "--json-dump", "--download-images", *extra_args]
+    with patch("jike.export.requests.Session") as session:
+        if hardlink or Path("chosen.json").exists():
+            with pytest.raises(SystemExit) as exc:
+                export_main(args)
+            assert exc.value.code == 2
+            assert "conflicting file paths" in capsys.readouterr().err
+            session.assert_not_called()
+            assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before
+        else:
+            # On a case-sensitive volume both spellings are valid, distinct targets.
+            response = session.return_value.__enter__.return_value.request.return_value
+            response.status_code = 200
+            response.json.return_value = {"user": {"username": "demo"}, "data": [{"id": "p1"}]}
+            export_main(args)
+            assert token.read_bytes() == before[tmp_path / token]
+            assert json.loads(Path(output).with_suffix(".json").read_text(encoding="utf-8")) == [{"id": "p1"}]
+            if extra_args:
+                assert json.loads(Path("day.json").read_text(encoding="utf-8"))["posts"] == [{"id": "p1"}]
+
+
+def test_default_export_preserves_older_archive_with_different_case(tmp_path, monkeypatch):
+    from jike.export import main as export_main
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("JIKE_TOKEN_FILE", raising=False)
+    monkeypatch.setenv("JIKE_ACCESS_TOKEN", "test-a")
+    monkeypatch.setenv("JIKE_REFRESH_TOKEN", "test-r")
+    older = Path("Day_jike_export.md")
+    older.write_bytes(b"old archive")
+    with (
+        patch("jike.export.fetch_user_profile", return_value=({"user": {"username": "day"}}, "a", "r")),
+        patch("jike.export.fetch_all_posts", return_value=([{"id": "new"}], "a", "r")),
+    ):
+        if Path("day_jike_export.md").exists():
+            with pytest.raises(SystemExit) as exc:
+                export_main(["--username", "day"])
+            assert exc.value.code == 2
+        else:
+            export_main(["--username", "day"])
+            assert "ID: new" in Path("day_jike_export.md").read_text(encoding="utf-8")
+    assert older.read_bytes() == b"old archive"
 
 
 @patch("jike.export_utils.requests.get")
