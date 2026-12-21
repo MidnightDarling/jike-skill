@@ -129,7 +129,7 @@ with requests.Session() as session:
 
 ## All Commands / 全部命令
 
-All commands write UTF-8 JSON to `stdout` and `{"error": "..."}` to `stderr` (`jike-api` is also installed as a direct alias for API subcommands). Pass `--load-more-key` (string or JSON object like `'{"lastId":"..."}'`) from the previous response's `loadMoreKey` field to paginate. Note: `--username` is the user handle/slug (visible in profile URLs or `user.username` in feed/search results), while `--user-id` for `followers`/`following` comes from `user.id` in `jike profile --username ...`.
+API subcommands (`jike <api-subcommand>` / `jike-api`) write UTF-8 JSON to `stdout` and `{"error": "..."}` JSON to `stderr` on API/runtime errors (`exit 1`); `jike auth --out PATH` writes no `stdout` (plain-text `stderr` on auth diagnostics/errors), `jike export -o -` streams Markdown to `stdout`, and CLI usage/argument errors write plain-text `argparse` messages to `stderr` (`exit 2`). Pass `--load-more-key` (string or JSON object like `'{"lastId":"..."}'`) from the previous response's `loadMoreKey` field to paginate (`notifications` nests its cursor at `list.loadMoreKey`). Note: `--username` is the user handle/slug (visible in profile URLs or `user.username` in feed/search results), while `--user-id` for `followers`/`following` comes from `user.id` in `jike profile --username ...`.
 
 | Command | What it does | 功能 |
 |---------|-------------|------|

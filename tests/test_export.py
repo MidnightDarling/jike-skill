@@ -438,3 +438,96 @@ def test_export_main_with_token_file_and_json_dump(mock_prof, mock_all, tmp_path
 
     assert out_md.exists()
     assert (tmp_path / "alice.json").exists()
+
+
+@patch("jike.export_utils.requests.get")
+def test_download_image_rejects_backslash_host_confusion_initial_and_redirect(mock_get, tmp_path):
+    from jike.export_utils import is_trusted_image_url
+
+    spoofed = "https://evil.example\\.ruguoapp.com/p.png"
+    assert safe_url(spoofed) is None
+    assert is_trusted_image_url(spoofed) is False
+    assert download_image(spoofed, tmp_path / "images", tmp_path, 1, "orig_1") is None
+    assert image_line(spoofed, True, tmp_path / "images", tmp_path, 1, "orig_1") is None
+    mock_get.assert_not_called()
+
+    redirect_resp = MagicMock()
+    redirect_resp.__enter__.return_value = redirect_resp
+    redirect_resp.__exit__.return_value = None
+    redirect_resp.status_code = 302
+    redirect_resp.headers = {"Location": spoofed}
+    mock_get.return_value = redirect_resp
+
+    assert download_image("https://cdn.ruguoapp.com/start.png", tmp_path / "images", tmp_path, 1, "orig_1") is None
+    assert mock_get.call_count == 1
+
+
+@patch("jike.export_utils.requests.get")
+def test_image_line_url_encodes_local_percent_and_fragment_without_double_encoding_remote(mock_get, tmp_path):
+    from urllib.parse import unquote
+
+    mock_resp = MagicMock()
+    mock_resp.__enter__.return_value = mock_resp
+    mock_resp.__exit__.return_value = None
+    mock_resp.status_code = 200
+    mock_resp.headers = {"Content-Type": "image/png", "Content-Length": "4"}
+    mock_resp.iter_content.return_value = [b"data"]
+    mock_resp.raise_for_status.return_value = None
+    mock_get.return_value = mock_resp
+
+    # Dotted username directory literally contains '%2E' plus '#' in custom subdir
+    imgs_dir = tmp_path / f"{safe_filename_stem('day.room')}_#1_images"
+    line = image_line("https://cdn.ruguoapp.com/a%20b.png", True, imgs_dir, tmp_path, 1, "orig_1")
+    assert line is not None
+    assert "day%252Eroom_%231_images/" in line
+    target = line[len("![img](") : -1]
+    assert (tmp_path / unquote(target)).is_file()
+
+    # Remote fallback / non-downloaded URL must preserve existing %20 without double-encoding
+    remote_line = image_line("https://cdn.ruguoapp.com/a%20b.png", False, None, tmp_path, 1, "orig_1")
+    assert remote_line == "![img](https://cdn.ruguoapp.com/a%20b.png)"
+
+
+def test_image_download_enforces_wall_clock_deadline_on_trickle_socket(tmp_path, monkeypatch):
+    import socket
+    import threading
+    import time
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(2)
+    port = srv.getsockname()[1]
+
+    def trickle_server() -> None:
+        try:
+            conn, _ = srv.accept()
+            with conn:
+                conn.recv(2048)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 100\r\n\r\n")
+                for _ in range(25):
+                    time.sleep(0.04)
+                    try:
+                        conn.sendall(b"x")
+                    except OSError:
+                        break
+        finally:
+            srv.close()
+
+    t = threading.Thread(target=trickle_server, daemon=True)
+    t.start()
+
+    monkeypatch.setattr("jike.export_utils.IMAGE_DOWNLOAD_DEADLINE_SEC", 0.2)
+    monkeypatch.setattr(
+        "jike.export_utils._canonical_trusted_image_url",
+        lambda u: f"http://127.0.0.1:{port}/trickle.png" if "cdn.ruguoapp.com" in str(u) else None,
+    )
+
+    imgs_dir = tmp_path / "imgs"
+    start = time.monotonic()
+    line = image_line("https://cdn.ruguoapp.com/trickle.png", True, imgs_dir, tmp_path, 1, "orig_1")
+    elapsed = time.monotonic() - start
+
+    # Must abort near 0.2s (well below the 1.0s full trickle), leave zero .tmp files, and fall back to remote URL
+    assert elapsed < 0.6, f"Deadline did not cancel trickle wait promptly: {elapsed:.3f}s"
+    assert line == "![img](https://cdn.ruguoapp.com/trickle.png)"
+    assert list(imgs_dir.iterdir()) == []

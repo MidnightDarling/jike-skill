@@ -7,11 +7,13 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
-from typing import Optional
-from urllib.parse import urljoin, urlparse
+from typing import Iterator, Optional
+from urllib.parse import quote, urljoin, urlparse
 
 import requests
+import urllib3
 
 from .types import IMAGE_HOST_SUFFIXES, atomic_write_text, host_matches, resolve_target_mode
 
@@ -95,7 +97,7 @@ def md_label(value: object) -> str:
 
 def safe_url(url: object) -> Optional[str]:
     text = clean(url).strip()
-    if not text or any(ch.isspace() for ch in text):
+    if not text or "\\" in text or any(ch.isspace() for ch in text):
         return None
     try:
         parsed = urlparse(text)
@@ -120,24 +122,58 @@ def md_url(url: str) -> str:
     )
 
 
+def md_local_path(local_path: str) -> str:
+    if len(local_path) >= 2 and local_path[1] == ":" and local_path[0].isalpha():
+        return local_path[:2] + quote(local_path[2:], safe="/")
+    return quote(local_path, safe="/")
+
+
 def _image_host_suffixes() -> tuple[str, ...]:
     configured = os.getenv("JIKE_EXPORT_IMAGE_HOSTS", "")
     extra = tuple(host.strip().lower().strip(".") for host in configured.split(",") if host.strip())
     return IMAGE_HOST_SUFFIXES + extra
 
 
-def is_trusted_image_url(url: object) -> bool:
+def _canonical_trusted_image_url(url: object) -> Optional[str]:
     safe = safe_url(url)
     if not safe:
-        return False
+        return None
     try:
-        parsed = urlparse(safe)
-        port = parsed.port
-    except ValueError:
-        return False
-    if parsed.scheme != "https" or port not in (None, 443):
-        return False
-    return host_matches(parsed.hostname or "", _image_host_suffixes())
+        prep = requests.Request("GET", safe).prepare()
+        canonical = prep.url
+        if not canonical or "\\" in canonical:
+            return None
+        parsed_safe = urlparse(safe)
+        parsed_canon = urlparse(canonical)
+        u3 = urllib3.util.parse_url(canonical)
+        safe_port = parsed_safe.port
+        canon_port = parsed_canon.port
+    except (ValueError, requests.RequestException, urllib3.exceptions.LocationValueError):
+        return None
+    if (
+        parsed_safe.scheme != "https"
+        or parsed_canon.scheme != "https"
+        or u3.scheme != "https"
+        or safe_port not in (None, 443)
+        or canon_port not in (None, 443)
+        or u3.port not in (None, 443)
+        or parsed_canon.username is not None
+        or parsed_canon.password is not None
+        or u3.auth is not None
+    ):
+        return None
+    safe_host = (parsed_safe.hostname or "").lower()
+    canon_host = (parsed_canon.hostname or "").lower()
+    u3_host = (u3.host or "").lower()
+    if not canon_host or safe_host != canon_host or u3_host != canon_host:
+        return None
+    if not all(ch.isascii() and (ch.isalnum() or ch in ".-") for ch in canon_host):
+        return None
+    return canonical if host_matches(canon_host, _image_host_suffixes()) else None
+
+
+def is_trusted_image_url(url: object) -> bool:
+    return _canonical_trusted_image_url(url) is not None
 
 
 def extract_pictures(post: dict) -> list[str]:
@@ -198,6 +234,93 @@ def _find_cached_image(images_dir: Path, stem: str, raw_ext: str) -> Optional[Pa
     return None
 
 
+def _set_raw_socket_timeout(raw: object, timeout_sec: float) -> None:
+    fp = getattr(raw, "_fp", None)
+    raw_sock = getattr(getattr(fp, "fp", None), "raw", None)
+    sock = getattr(raw_sock, "_sock", None)
+    if sock is not None and hasattr(sock, "settimeout"):
+        sock.settimeout(max(0.001, timeout_sec))
+
+
+def _iter_response_chunks(
+    resp: requests.Response,
+    deadline: float,
+    cancel_event: threading.Event,
+) -> Iterator[bytes]:
+    raw = getattr(resp, "raw", None) if isinstance(resp, requests.Response) else None
+    read1 = getattr(raw, "read1", None)
+    if callable(read1):
+        while True:
+            remaining = deadline - time.monotonic()
+            if cancel_event.is_set() or remaining <= 0:
+                raise requests.Timeout("image transfer deadline exceeded")
+            _set_raw_socket_timeout(raw, min(30.0, remaining))
+            try:
+                chunk = read1(65536, decode_content=True)
+            except (TimeoutError, urllib3.exceptions.ReadTimeoutError, urllib3.exceptions.TimeoutError) as exc:
+                raise requests.Timeout("image transfer deadline exceeded") from exc
+            except urllib3.exceptions.HTTPError as exc:
+                raise requests.ConnectionError(str(exc)) from exc
+            if not chunk:
+                break
+            if cancel_event.is_set() or time.monotonic() > deadline:
+                raise requests.Timeout("image transfer deadline exceeded")
+            yield chunk
+        return
+
+    for chunk in resp.iter_content(chunk_size=65536):
+        if cancel_event.is_set() or time.monotonic() > deadline:
+            raise requests.Timeout("image transfer deadline exceeded")
+        if chunk:
+            yield chunk
+
+
+def _fetch_image_payload(
+    initial_url: str,
+    raw_ext: str,
+    deadline: float,
+    cancel_event: threading.Event,
+) -> tuple[str, bytes]:
+    current_url = initial_url
+    for hop in range(MAX_IMAGE_REDIRECTS + 1):
+        remaining = deadline - time.monotonic()
+        if cancel_event.is_set() or remaining <= 0:
+            raise requests.Timeout("image transfer deadline exceeded")
+        hop_timeout = min(30.0, remaining)
+        with requests.get(current_url, timeout=hop_timeout, stream=True, allow_redirects=False) as resp:
+            if isinstance(resp.status_code, int) and resp.status_code in _REDIRECT_STATUSES:
+                if hop >= MAX_IMAGE_REDIRECTS:
+                    raise ValueError("too many image redirects")
+                location = resp.headers.get("Location", "")
+                next_url = _canonical_trusted_image_url(urljoin(current_url, location))
+                if not next_url:
+                    raise ValueError("redirect to untrusted image host")
+                current_url = next_url
+                continue
+
+            resp.raise_for_status()
+            ctype = resp.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            if ctype not in IMAGE_TYPES:
+                raise ValueError("unexpected image content type")
+            try:
+                size = int(resp.headers.get("Content-Length", "0") or 0)
+            except ValueError as exc:
+                raise ValueError("invalid image content length") from exc
+            if size < 0 or size > MAX_IMAGE_BYTES:
+                raise ValueError("image exceeds max size")
+
+            ext = raw_ext or CONTENT_TYPE_EXTENSIONS[ctype]
+            buf = bytearray()
+            for chunk in _iter_response_chunks(resp, deadline, cancel_event):
+                buf.extend(chunk)
+                if len(buf) > MAX_IMAGE_BYTES:
+                    raise ValueError("image exceeds max size")
+            if cancel_event.is_set() or time.monotonic() > deadline:
+                raise requests.Timeout("image transfer deadline exceeded")
+            return ext, bytes(buf)
+    raise ValueError("too many image redirects")
+
+
 def _download_image_detailed(
     url: str,
     images_dir: Path,
@@ -206,11 +329,10 @@ def _download_image_detailed(
     image_key: str,
 ) -> tuple[Optional[str], bool]:
     """Download image safely. Returns (local_relative_path, allow_remote_fallback)."""
-    if not is_trusted_image_url(url):
+    canonical = _canonical_trusted_image_url(url)
+    if not canonical:
         return None, False
-    safe = safe_url(url)
-    assert safe is not None  # nosec B101
-    parsed = urlparse(safe)
+    parsed = urlparse(canonical)
     raw_ext = Path(parsed.path).suffix.lower()
     if raw_ext and raw_ext not in IMAGE_EXTENSIONS:
         return None, False
@@ -221,64 +343,53 @@ def _download_image_detailed(
         if cached is not None:
             return _relative(cached, output_dir), True
 
-        current_url = safe
         deadline = time.monotonic() + IMAGE_DOWNLOAD_DEADLINE_SEC
-        for hop in range(MAX_IMAGE_REDIRECTS + 1):
-            with requests.get(current_url, timeout=30, stream=True, allow_redirects=False) as resp:
-                if isinstance(resp.status_code, int) and resp.status_code in _REDIRECT_STATUSES:
-                    if hop >= MAX_IMAGE_REDIRECTS:
-                        raise ValueError("too many image redirects")
-                    location = resp.headers.get("Location", "")
-                    next_url = safe_url(urljoin(current_url, location))
-                    if not next_url or not is_trusted_image_url(next_url):
-                        raise ValueError("redirect to untrusted image host")
-                    current_url = next_url
-                    continue
+        cancel_event = threading.Event()
+        outcome: dict[str, object] = {}
 
-                resp.raise_for_status()
-                ctype = resp.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
-                if ctype not in IMAGE_TYPES:
-                    raise ValueError("unexpected image content type")
-                size = int(resp.headers.get("Content-Length", "0") or 0)
-                if size < 0 or size > MAX_IMAGE_BYTES:
-                    raise ValueError("image exceeds max size")
+        def _worker() -> None:
+            try:
+                outcome["result"] = _fetch_image_payload(canonical, raw_ext, deadline, cancel_event)
+            except BaseException as exc:  # pragma: no cover - re-raised on caller thread
+                outcome["error"] = exc
 
-                ext = raw_ext or CONTENT_TYPE_EXTENSIONS[ctype]
-                filepath = images_dir / f"{stem}{ext}"
-                if filepath.is_symlink():
-                    raise ValueError("refusing to overwrite symlinked image path")
+        worker = threading.Thread(target=_worker, daemon=True)
+        worker.start()
+        worker.join(timeout=max(0.0, deadline - time.monotonic()))
+        if worker.is_alive():
+            cancel_event.set()
+            raise requests.Timeout("image transfer deadline exceeded")
+        if "error" in outcome:
+            err = outcome["error"]
+            assert isinstance(err, BaseException)  # nosec B101
+            raise err
+        ext, payload = outcome["result"]  # type: ignore[misc]
 
-                target_mode = resolve_target_mode(filepath, explicit_mode=None)
-                tmp = tempfile.NamedTemporaryFile(
-                    mode="wb",
-                    dir=images_dir,
-                    prefix=f".{filepath.name}.",
-                    suffix=".tmp",
-                    delete=False,
-                )
-                tmp_path = Path(tmp.name)
-                try:
-                    if target_mode is not None:
-                        os.chmod(tmp_path, target_mode)
-                    written = 0
-                    with tmp:
-                        for chunk in resp.iter_content(chunk_size=65536):
-                            if time.monotonic() > deadline:
-                                raise requests.Timeout("image transfer deadline exceeded")
-                            if not chunk:
-                                continue
-                            written += len(chunk)
-                            if written > MAX_IMAGE_BYTES:
-                                raise ValueError("image exceeds max size")
-                            tmp.write(chunk)
-                        tmp.flush()
-                        os.fsync(tmp.fileno())
-                    os.replace(tmp_path, filepath)
-                except BaseException:
-                    tmp_path.unlink(missing_ok=True)
-                    raise
-                return _relative(filepath, output_dir), True
-        raise ValueError("too many image redirects")
+        filepath = images_dir / f"{stem}{ext}"
+        if filepath.is_symlink():
+            raise ValueError("refusing to overwrite symlinked image path")
+
+        target_mode = resolve_target_mode(filepath, explicit_mode=None)
+        tmp = tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=images_dir,
+            prefix=f".{filepath.name}.",
+            suffix=".tmp",
+            delete=False,
+        )
+        tmp_path = Path(tmp.name)
+        try:
+            if target_mode is not None:
+                os.chmod(tmp_path, target_mode)
+            with tmp:
+                tmp.write(payload)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp_path, filepath)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        return _relative(filepath, output_dir), True
     except ValueError as exc:
         _download_warning(post_index, image_key, exc)
         return None, False
@@ -315,7 +426,7 @@ def image_line(
     if images and images_dir is not None:
         local_src, allow_fallback = _download_image_detailed(safe, images_dir, output_dir, index, key)
         if local_src:
-            return f"![img]({md_url(local_src)})"
+            return f"![img]({md_local_path(local_src)})"
         return f"![img]({md_url(safe)})" if allow_fallback else None
     return f"![img]({md_url(safe)})"
 

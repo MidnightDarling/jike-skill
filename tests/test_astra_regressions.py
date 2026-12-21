@@ -286,6 +286,13 @@ def test_p1_3_four_similar_usernames_coexist_without_collision(mock_img_get, tmp
         seen_ids.add(items[0]["id"])
     assert seen_ids == {"pid-1", "pid-2", "pid-3", "pid-4"}
 
+    from urllib.parse import unquote
+
+    for mf in md_files:
+        match = re.search(r"!\[img\]\(([^)]+)\)", mf.read_text(encoding="utf-8"))
+        assert match is not None
+        assert (mf.parent / unquote(match.group(1))).is_file()
+
 
 # ── P1-4: Respect umask 077 and preserve existing 0600 permissions ───────
 

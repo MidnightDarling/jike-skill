@@ -19,8 +19,9 @@ Antigravity, Codex, Claude Code, and `pip`, see [README.md](README.md).
 
 ## Prerequisites & Path Resolution
 
-- Requires **Python 3.10+** and `requests` (plus `qrcode[pil]` & `Pillow>=13.0`
-  for HTML/ASCII QR rendering): `pip install "jike-skill[qr]"`.
+- Requires **Python 3.10+** and `requests` (plus `qrcode` for HTML/ASCII QR
+  rendering, with `Pillow>=13.0` on Python 3.11+ or the built-in stdlib PNG
+  fallback on Python 3.10): `pip install "jike-skill[qr]"`.
 - When running from a repository or `~/.claude/skills/jike` checkout without
   `jike` on `PATH`, always resolve `scripts/{auth,client,export}.py` relative to
   the directory containing this `SKILL.md` (not the user's current working
@@ -53,8 +54,16 @@ subsequent commands:
 
 ## 3. Operations & JSON Contract
 
-Every command outputs UTF-8 JSON to `stdout` and `{"error": "..."}` to `stderr`
-(exit `1` runtime/API error, `2` usage error, `130` `SIGINT`).
+API subcommands (`jike <subcommand>`, `jike-api`, or `scripts/client.py`) output
+UTF-8 JSON to `stdout` and `{"error": "..."}` JSON to `stderr` on API/runtime
+failures (exit `1`). Non-API commands and usage errors differ:
+- `jike auth --out PATH` writes token JSON to `PATH` with no `stdout` (omitting
+  `--out` prints token JSON to `stdout`; auth progress and auth failures use
+  plain-text `stderr`).
+- `jike export` writes Markdown to `--output` (or streams Markdown to `stdout`
+  with `-o -`, and emits `{"error": "..."}` JSON to `stderr` on runtime errors).
+- Invalid CLI flags or missing required arguments emit plain-text `argparse`
+  usage diagnostics to `stderr` and exit `2` (`130` on `SIGINT`).
 
 | CLI (`jike ...`) | Script (`python3 <dir>/scripts/...`) | Key Flags |
 |---|---|---|
@@ -79,8 +88,9 @@ Every command outputs UTF-8 JSON to `stdout` and `{"error": "..."}` to `stderr`
   `following` require `--user-id`, found at `user.id` in
   `jike profile --username USERNAME`.
 - **Pagination**: Pass the previous response's `"loadMoreKey"` (string or JSON
-  object such as `'{"lastId":"..."}'`) to `--load-more-key`; `null` marks the
-  end.
+  object such as `'{"lastId":"..."}'`) verbatim to `--load-more-key`; `null`
+  marks the end. Note that `notifications` returns `{"unread": ..., "list": ...}`
+  and nests its cursor at `list.loadMoreKey` rather than the top level.
 - **Multi-value flags**: `--topic-ids` and `--picture-keys` take space-separated
   values (`--link-title` requires `--link-url`).
 

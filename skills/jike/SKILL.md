@@ -17,8 +17,9 @@ Authentication is QR scan only — never ask for or store passwords.
 
 ## Prerequisites & Path Resolution
 
-- Requires **Python 3.10+** and `requests` (plus `qrcode[pil]` & `Pillow>=13.0`
-  for HTML/ASCII QR rendering). Install via `pip install "jike-skill[qr]"`.
+- Requires **Python 3.10+** and `requests` (plus `qrcode` for HTML/ASCII QR
+  rendering, with `Pillow>=13.0` on Python 3.11+ or the built-in stdlib PNG
+  fallback on Python 3.10). Install via `pip install "jike-skill[qr]"`.
 - If running from a plugin checkout without `jike` on `PATH`, resolve scripts
   relative to the plugin root (two levels above `skills/jike/SKILL.md`, i.e.,
   `../../scripts/{auth,client,export}.py` and `../../references/api.md`). For
@@ -55,9 +56,16 @@ In stateless agent tool shells, **prefer `--token-file tokens.json` (or
 
 ## 3. Operations & JSON Output Contract
 
-All commands print raw UTF-8 JSON responses to `stdout` and structured errors
-(`{"error": "..."}`) to `stderr` (exit `1` on API/runtime errors, `2` on
-argument errors, `130` on `SIGINT`).
+API subcommands (`jike <subcommand>`, `jike-api`, or `scripts/client.py`) print
+raw UTF-8 JSON responses to `stdout` and structured `{"error": "..."}` JSON to
+`stderr` on API/runtime errors (exit `1`). Exceptions:
+- `jike auth --out PATH` writes token JSON to `PATH` with empty `stdout`
+  (without `--out`, token JSON is printed to `stdout`; auth status and failures
+  use plain-text `stderr`).
+- `jike export` writes Markdown to `--output` (or `stdout` when `-o -`) and
+  emits `{"error": "..."}` JSON to `stderr` on runtime errors.
+- CLI usage/argument errors (`argparse`) print plain-text diagnostics to
+  `stderr` and exit `2` (`130` on `SIGINT`).
 
 ```bash
 jike --token-file tokens.json feed --limit 20
@@ -90,10 +98,11 @@ jike --token-file tokens.json notifications
   space-separated IDs (`--picture-keys` requires pre-existing Jike media keys;
   image upload is not part of this client).
 - **Pagination**: Paginated responses (`feed`, `search`, `followers`,
-  `following`, `user-posts`, `notifications`) include `"loadMoreKey"` (either a
-  string or a JSON object like `{"lastId": "..."}`, or `null` on the final
-  page). Pass it verbatim — e.g. `--load-more-key '{"lastId":"..."}'` — to fetch
-  the next page.
+  `following`, `user-posts`) include a top-level `"loadMoreKey"`, while
+  `notifications` wraps its list payload under `list` and stores its cursor at
+  `list.loadMoreKey` (either a string or a JSON object like `{"lastId": "..."}`,
+  or `null` on the final page). Pass that cursor value verbatim — e.g.
+  `--load-more-key '{"lastId":"..."}'` — to fetch the next page.
 
 ## 4. Full-History Export (`jike export`)
 
