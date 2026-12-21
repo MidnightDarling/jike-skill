@@ -75,9 +75,9 @@ POST /1.0/personalUpdate/single
 Body: { "id": "<postId>" }
 ```
 
-Note: this endpoint is only documented here as an observed alternate detail
-lookup. Current package and export code use `/1.0/originalPosts/get` for post
-detail and `/1.0/userPost/listMore` for user history pagination.
+Note: `POST /1.0/personalUpdate/single` is the active endpoint for paginated
+user post history (`user_posts` and `jike export`, using `{"username": ...}`).
+Single-post detail lookup uses `GET /1.0/originalPosts/get?id=<postId>`.
 
 ---
 
@@ -162,10 +162,10 @@ Body: {
 ### List User Posts (Paginated)
 
 ```
-POST /1.0/userPost/listMore
+POST /1.0/personalUpdate/single
 Body: {
   "username": "<username>",
-  "limit": 20,
+  "limit": 20,                              // optional
   "loadMoreKey": { "lastId": "<post_id>" }  // optional, from previous response
 }
 ```
@@ -194,21 +194,22 @@ Notes:
 ### User Profile
 
 ```
-GET /1.0/users/profile?username=<id_or_username>
+GET /1.0/users/profile                    # authenticated user's own profile
+GET /1.0/users/profile?username=<username>
 ```
 
 ### Followers
 
 ```
 POST /1.0/userRelation/getFollowerList
-Body: { "userId": "<userId>", "loadMoreKey": "<optional>" }
+Body: { "username": "<username>", "limit": 20, "loadMoreKey": "<optional>" }
 ```
 
 ### Following
 
 ```
 POST /1.0/userRelation/getFollowingList
-Body: { "userId": "<userId>", "loadMoreKey": "<optional>" }
+Body: { "username": "<username>", "limit": 20, "loadMoreKey": "<optional>" }
 ```
 
 ---

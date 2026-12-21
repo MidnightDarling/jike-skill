@@ -78,22 +78,23 @@ jike --token-file tokens.json post --content "Link post" --topic-ids T1 T2 --lin
 jike --token-file tokens.json delete-post --post-id "POST_ID"
 jike --token-file tokens.json comment --post-id "POST_ID" --content "Nice!" --target-type ORIGINAL_POST
 jike --token-file tokens.json delete-comment --comment-id "COMMENT_ID" --target-type ORIGINAL_POST
+jike --token-file tokens.json profile                    # own profile & username
 jike --token-file tokens.json profile --username "USERNAME"
-jike --token-file tokens.json followers --user-id "USER_ID"
-jike --token-file tokens.json following --user-id "USER_ID"
+jike --token-file tokens.json followers --username "USERNAME" --limit 20
+jike --token-file tokens.json following --username "USERNAME" --limit 20
 jike --token-file tokens.json user-posts --username "USERNAME" --limit 20
 jike --token-file tokens.json notifications
 ```
 
 *(Script equivalents: `python3 <root>/scripts/client.py --token-file tokens.json <subcommand> ...`)*
 
-### IDs, Usernames, and Pagination (`--load-more-key`)
+### Usernames and Pagination (`--load-more-key`)
 
-- **`username` vs `user-id`**: `username` is the account handle/slug (visible in
-  `jike://` / web profile URLs or `user.username` inside `feed` and `search`
-  results; tip: check `feed` or `notifications` or ask the user if their own
-  `username` is unknown). `followers` and `following` require `--user-id`, which
-  is the `user.id` field returned by `jike profile --username USERNAME`.
+- **`--username`**: All user-scoped commands (`profile`, `followers`,
+  `following`, `user-posts`, `export`) use Jike's `user.username` handle/UUID.
+  Run `jike --token-file tokens.json profile` with no `--username` to look up
+  the logged-in user's own profile and `user.username` directly, or read
+  `user.username` from `feed` / `search` payloads.
 - **`--target-type`**: Accepts `ORIGINAL_POST` (default) or `REPOST` on
   `comment` and `delete-comment`. Post/comment IDs come from `data.id` /
   `data[i].id` in prior responses. `--picture-keys` and `--topic-ids` accept

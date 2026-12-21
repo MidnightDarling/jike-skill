@@ -2,6 +2,26 @@
 
 All notable changes to jike-skill will be documented in this file.
 
+## [0.5.1] - 2026-12-21
+
+### Fixed
+
+- **Live Jike user-posts & export endpoint**: migrated `JikeClient.user_posts`
+  (used by `jike user-posts` and `jike export`) from the retired
+  `/1.0/userPost/listMore` (`404 Not Found`) back to the live
+  `POST /1.0/personalUpdate/single` endpoint.
+- **Live followers & following payload**: updated `JikeClient.followers`,
+  `JikeClient.following`, and the `jike followers` / `jike following` CLI
+  subcommands to send `{"username": ...}` (with optional `--limit` and
+  `--load-more-key`), resolving live `401 {"message":"No Valid User"}` errors
+  caused by `userId`.
+
+### Added
+
+- **Self-profile lookup**: `jike profile` (and `JikeClient.profile()`) now make
+  `--username` optional — omitting it calls `GET /1.0/users/profile` and returns
+  the authenticated user's own profile and `username`.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added

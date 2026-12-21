@@ -77,19 +77,19 @@ failures (exit `1`). Non-API commands and usage errors differ:
 | `jike comment` | `client.py comment` | `--post-id`, `--content`, `--target-type ORIGINAL_POST\|REPOST` |
 | `jike delete-comment` | `client.py delete-comment` | `--comment-id`, `--target-type ORIGINAL_POST\|REPOST` |
 | `jike search` | `client.py search` | `--keyword`, `--limit`, `--load-more-key` |
-| `jike profile` | `client.py profile` | `--username` |
-| `jike followers` | `client.py followers` | `--user-id`, `--load-more-key` |
-| `jike following` | `client.py following` | `--user-id`, `--load-more-key` |
+| `jike profile` | `client.py profile` | `--username` (omit to fetch your own profile) |
+| `jike followers` | `client.py followers` | `--username`, `--limit`, `--load-more-key` |
+| `jike following` | `client.py following` | `--username`, `--limit`, `--load-more-key` |
 | `jike user-posts` | `client.py user-posts` | `--username`, `--limit`, `--load-more-key` |
 | `jike notifications` | `client.py notifications` | `--load-more-key` (returns `{"unread": ..., "list": ...}`) |
 | `jike export` | `export.py` | `--username`, `-o/--output`, `--download-images`, `--images-dir`, `--json-dump`, `--checkpoint`, `--resume` |
 
-### IDs, Usernames, and Pagination
+### Usernames and Pagination
 
-- **`username` vs `user-id`**: `username` is the user handle/slug (found in
-  profile URLs or `user.username` in `feed`/`search` payloads). `followers` and
-  `following` require `--user-id`, found at `user.id` in
-  `jike profile --username USERNAME`.
+- **`--username`**: All user-scoped commands (`profile`, `followers`,
+  `following`, `user-posts`, `export`) take Jike's `user.username` UUID/handle.
+  Run `jike profile` with no `--username` to fetch your own profile and
+  `user.username`, or read `user.username` from `feed`/`search` results.
 - **Pagination**: Pass the previous response's `"loadMoreKey"` (string or JSON
   object such as `'{"lastId":"..."}'`) verbatim to `--load-more-key`; `null`
   marks the end. Note that `notifications` returns `{"unread": ..., "list": ...}`

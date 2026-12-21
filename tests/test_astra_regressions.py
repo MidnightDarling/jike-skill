@@ -258,7 +258,7 @@ def test_invalid_resume_cursor_preserves_all_artifacts(tmp_path, monkeypatch, cu
         with pytest.raises(SystemExit) as exc:
             jike_main()
     assert exc.value.code == 1
-    assert all("listMore" not in call.args[1] for call in send.call_args_list)
+    assert all("personalUpdate/single" not in call.args[1] for call in send.call_args_list)
     for name, content in originals.items():
         assert Path(name).read_bytes() == content.encode()
 

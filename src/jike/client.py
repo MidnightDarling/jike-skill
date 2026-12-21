@@ -200,19 +200,45 @@ class JikeClient:
             body["limit"] = limit
         if load_more_key:
             body["loadMoreKey"] = load_more_key
-        return self._request("POST", "/1.0/userPost/listMore", json=body)
+        return self._request("POST", "/1.0/personalUpdate/single", json=body)
 
-    def profile(self, username: str) -> JikeResponse:
-        return self._request("GET", f"/1.0/users/profile?username={_quoted(username)}")
+    def profile(self, username: Optional[str] = None) -> JikeResponse:
+        if username:
+            return self._request("GET", f"/1.0/users/profile?username={_quoted(username)}")
+        return self._request("GET", "/1.0/users/profile")
 
-    def followers(self, user_id: str, load_more_key: Optional[Any] = None) -> JikeResponse:
-        body: dict[str, object] = {"userId": user_id}
+    def followers(
+        self,
+        username: Optional[str] = None,
+        load_more_key: Optional[Any] = None,
+        *,
+        limit: Optional[int] = None,
+        user_id: Optional[str] = None,
+    ) -> JikeResponse:
+        target = username if username is not None else user_id
+        if not target:
+            raise ValueError("username is required")
+        body: dict[str, object] = {"username": target}
+        if limit is not None:
+            body["limit"] = limit
         if load_more_key:
             body["loadMoreKey"] = load_more_key
         return self._request("POST", "/1.0/userRelation/getFollowerList", json=body)
 
-    def following(self, user_id: str, load_more_key: Optional[Any] = None) -> JikeResponse:
-        body: dict[str, object] = {"userId": user_id}
+    def following(
+        self,
+        username: Optional[str] = None,
+        load_more_key: Optional[Any] = None,
+        *,
+        limit: Optional[int] = None,
+        user_id: Optional[str] = None,
+    ) -> JikeResponse:
+        target = username if username is not None else user_id
+        if not target:
+            raise ValueError("username is required")
+        body: dict[str, object] = {"username": target}
+        if limit is not None:
+            body["limit"] = limit
         if load_more_key:
             body["loadMoreKey"] = load_more_key
         return self._request("POST", "/1.0/userRelation/getFollowingList", json=body)

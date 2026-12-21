@@ -568,6 +568,19 @@ class TestProfile:
         url = mock_request.call_args[0][1]
         assert "username=alice%26admin%3Dtrue" in url
 
+    @patch("jike.client.requests.request")
+    def test_profile_without_username_fetches_self(self, mock_request, token_pair):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.content = b'{"user": {"username": "me"}}'
+        mock_resp.json.return_value = {"user": {"username": "me"}}
+        mock_request.return_value = mock_resp
+
+        result = JikeClient(token_pair).profile()
+
+        assert result["user"]["username"] == "me"
+        assert mock_request.call_args[0][1].endswith("/1.0/users/profile")
+
 
 class TestFollowers:
 
@@ -585,7 +598,7 @@ class TestFollowers:
         client.followers("user-001")
 
         body = mock_request.call_args[1]["json"]
-        assert body["userId"] == "user-001"
+        assert body["username"] == "user-001"
         assert "loadMoreKey" not in body
 
     @patch("jike.client.requests.request")
@@ -597,10 +610,10 @@ class TestFollowers:
         mock_request.return_value = mock_resp
 
         client = JikeClient(token_pair)
-        client.followers("user-001", load_more_key="next")
+        client.followers("user-001", load_more_key="next", limit=5)
 
         body = mock_request.call_args[1]["json"]
-        assert body["loadMoreKey"] == "next"
+        assert body == {"username": "user-001", "limit": 5, "loadMoreKey": "next"}
 
 
 class TestFollowing:
@@ -619,7 +632,7 @@ class TestFollowing:
         client.following("user-001")
 
         body = mock_request.call_args[1]["json"]
-        assert body["userId"] == "user-001"
+        assert body["username"] == "user-001"
 
     @patch("jike.client.requests.request")
     def test_following_with_pagination(self, mock_request, token_pair):
@@ -630,10 +643,10 @@ class TestFollowing:
         mock_request.return_value = mock_resp
 
         client = JikeClient(token_pair)
-        client.following("user-001", load_more_key="page2")
+        client.following("user-001", load_more_key="page2", limit=10)
 
         body = mock_request.call_args[1]["json"]
-        assert body["loadMoreKey"] == "page2"
+        assert body == {"username": "user-001", "limit": 10, "loadMoreKey": "page2"}
 
 
 class TestNotifications:
@@ -1022,6 +1035,7 @@ class TestClientMain:
             "--load-more-key", '{"lastId": "post-99"}',
         ])
 
+        assert "/1.0/personalUpdate/single" in mock_request.call_args[0][1]
         body = mock_request.call_args[1]["json"]
         assert body["loadMoreKey"] == {"lastId": "post-99"}
 
@@ -1032,6 +1046,8 @@ class TestClientMain:
             resp.status_code = 200
             if "originalPosts/get" in url:
                 payload = {"data": {"id": "p-1"}}
+            elif "users/profile" in url:
+                payload = {"user": {"username": "self-u"}}
             elif "getFollowerList" in url:
                 payload = {"data": [{"username": "follower_only"}]}
             elif "getFollowingList" in url:
@@ -1044,18 +1060,22 @@ class TestClientMain:
 
         mock_request.side_effect = route
 
+        main(["--access-token", "a", "--refresh-token", "r", "profile"])
+        assert mock_request.call_args[0][1].endswith("/1.0/users/profile")
+        assert json.loads(capsys.readouterr().out) == {"user": {"username": "self-u"}}
+
         main(["--access-token", "a", "--refresh-token", "r", "get-post", "--post-id", "p-1"])
         assert "originalPosts/get?id=p-1" in mock_request.call_args[0][1]
         assert json.loads(capsys.readouterr().out) == {"data": {"id": "p-1"}}
 
-        main(["--access-token", "a", "--refresh-token", "r", "followers", "--user-id", "u-1"])
+        main(["--access-token", "a", "--refresh-token", "r", "followers", "--username", "u-1", "--limit", "5"])
         assert "/1.0/userRelation/getFollowerList" in mock_request.call_args[0][1]
-        assert mock_request.call_args[1]["json"] == {"userId": "u-1"}
+        assert mock_request.call_args[1]["json"] == {"username": "u-1", "limit": 5}
         assert json.loads(capsys.readouterr().out) == {"data": [{"username": "follower_only"}]}
 
-        main(["--access-token", "a", "--refresh-token", "r", "following", "--user-id", "u-1"])
+        main(["--access-token", "a", "--refresh-token", "r", "following", "--username", "u-1"])
         assert "/1.0/userRelation/getFollowingList" in mock_request.call_args[0][1]
-        assert mock_request.call_args[1]["json"] == {"userId": "u-1"}
+        assert mock_request.call_args[1]["json"] == {"username": "u-1"}
         assert json.loads(capsys.readouterr().out) == {"data": [{"username": "following_only"}]}
 
     @patch("jike.client.time.sleep")

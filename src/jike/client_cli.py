@@ -70,12 +70,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=_positive_int, default=20)
     p.add_argument("--load-more-key", type=_parse_cursor)
     p = sub.add_parser("profile", allow_abbrev=False)
-    p.add_argument("--username", required=True)
+    p.add_argument("--username", default=None, help="Target username (omit to fetch your own profile)")
     p = sub.add_parser("followers", allow_abbrev=False)
-    p.add_argument("--user-id", required=True)
+    p.add_argument("--username", required=True)
+    p.add_argument("--limit", type=_positive_int, default=None)
     p.add_argument("--load-more-key", type=_parse_cursor)
     p = sub.add_parser("following", allow_abbrev=False)
-    p.add_argument("--user-id", required=True)
+    p.add_argument("--username", required=True)
+    p.add_argument("--limit", type=_positive_int, default=None)
     p.add_argument("--load-more-key", type=_parse_cursor)
     p = sub.add_parser("user-posts", allow_abbrev=False)
     p.add_argument("--username", required=True)
@@ -103,8 +105,8 @@ _DISPATCH = {
     "delete-comment": lambda c, a, _p: c.delete_comment(a.comment_id, a.target_type),
     "search": lambda c, a, _p: c.search(a.keyword, a.limit, a.load_more_key),
     "profile": lambda c, a, _p: c.profile(a.username),
-    "followers": lambda c, a, _p: c.followers(a.user_id, a.load_more_key),
-    "following": lambda c, a, _p: c.following(a.user_id, a.load_more_key),
+    "followers": lambda c, a, _p: c.followers(a.username, a.load_more_key, limit=a.limit),
+    "following": lambda c, a, _p: c.following(a.username, a.load_more_key, limit=a.limit),
     "user-posts": lambda c, a, _p: c.user_posts(a.username, a.limit, a.load_more_key),
     "notifications": lambda c, a, _p: {
         "unread": c.unread_notifications(),

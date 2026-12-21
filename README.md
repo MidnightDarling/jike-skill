@@ -6,7 +6,7 @@ QR login (browser HTML or terminal ASCII), full feed/post/comment/search/relatio
 即刻社交网络客户端 — 给人用，也给 AI Agent（**Google Antigravity** / **Claude Code** / **Codex**）用。
 支持浏览器 HTML 与终端 ASCII 双通道扫码登录、完整时间线/发帖/评论/搜索/关注关系 API，以及一行命令断点续传导出全部即刻历史。
 
-**Current version**: `0.5.0` — see [CHANGELOG.md](CHANGELOG.md) for details.
+**Current version**: `0.5.1` — see [CHANGELOG.md](CHANGELOG.md) for details.
 
 ---
 
@@ -137,7 +137,7 @@ feed = client.feed(limit=20)
 
 ## All Commands / 全部命令
 
-API subcommands (`jike <api-subcommand>` / `jike-api`) write UTF-8 JSON to `stdout` and `{"error": "..."}` JSON to `stderr` on API/runtime errors (`exit 1`); `stderr` may also include plain-text warnings (for example when `--access-token` CLI flags are used), `jike auth --out PATH` writes no `stdout` (plain-text `stderr` on auth diagnostics/errors), `jike export -o -` streams Markdown to `stdout`, and CLI usage/argument or `--token-file` load errors write plain-text `argparse` messages to `stderr` (`exit 2`; bare `jike` prints help and exits `1`). Pass `--load-more-key` (string or JSON object like `'{"lastId":"..."}'`) from the previous response's `loadMoreKey` field to paginate (`notifications` nests its cursor at `list.loadMoreKey`). Note: `--username` is the user handle/slug (visible in profile URLs or `user.username` in feed/search results), while `--user-id` for `followers`/`following` comes from `user.id` in `jike profile --username ...`.
+API subcommands (`jike <api-subcommand>` / `jike-api`) write UTF-8 JSON to `stdout` and `{"error": "..."}` JSON to `stderr` on API/runtime errors (`exit 1`); `stderr` may also include plain-text warnings (for example when `--access-token` CLI flags are used), `jike auth --out PATH` writes no `stdout` (plain-text `stderr` on auth diagnostics/errors), `jike export -o -` streams Markdown to `stdout`, and CLI usage/argument or `--token-file` load errors write plain-text `argparse` messages to `stderr` (`exit 2`; bare `jike` prints help and exits `1`). Pass `--load-more-key` (string or JSON object like `'{"lastId":"..."}'`) from the previous response's `loadMoreKey` field to paginate (`notifications` nests its cursor at `list.loadMoreKey`). Note: `--username` is the Jike user handle/UUID (run `jike profile` with no arguments to look up your own `user.username`, or inspect `user.username` in feed/search results).
 
 | Command | What it does | 功能 |
 |---------|-------------|------|
@@ -149,9 +149,9 @@ API subcommands (`jike <api-subcommand>` / `jike-api`) write UTF-8 JSON to `stdo
 | `jike comment` | Comment on a post/repost (`--post-id`, `--content`, `--target-type ORIGINAL_POST\|REPOST`) | 评论 |
 | `jike delete-comment` | Delete a comment (`--comment-id`, `--target-type ORIGINAL_POST\|REPOST`) | 删评论 |
 | `jike search` | Search content (`--keyword`, `--limit`, `--load-more-key`) | 搜索 |
-| `jike profile` | User profile (`--username`) | 用户资料 |
-| `jike followers` | List a user's followers (`--user-id`, `--load-more-key`) | 粉丝列表 |
-| `jike following` | List accounts a user follows (`--user-id`, `--load-more-key`) | 关注列表 |
+| `jike profile` | Own profile (no args) or target profile (`--username`) | 用户资料（省略参数查自己） |
+| `jike followers` | List a user's followers (`--username`, `--limit`, `--load-more-key`) | 粉丝列表 |
+| `jike following` | List accounts a user follows (`--username`, `--limit`, `--load-more-key`) | 关注列表 |
 | `jike user-posts` | List a user's posts (`--username`, `--limit`, `--load-more-key`) | 用户帖子列表 |
 | `jike notifications` | Unread count + list (`--load-more-key`; returns `{"unread": ..., "list": ...}`) | 查看通知 |
 | `jike export` / `jike-export` | Export post history to Markdown (`--username`, `-o`, `--download-images`, `--images-dir`, `--json-dump`, `--checkpoint`, `--resume`) | 导出全部帖子 |
@@ -280,6 +280,6 @@ Authors:
 - **GPT-5** — v0.3.0 (security hardening, env var tokens, timeouts), v0.4.2 (package/script convergence)
 - **Claude Opus 4.7** — v0.4.0 (secure browser-HTML QR login)
 - **GPT-5.5** — v0.4.1 (Codex plugin packaging)
-- **Gemini 4 Carbon, Gemini 4 Neon & GPT-6.3 Astra** — v0.5.0 (Google Antigravity plugin, Nano Banana 3 icon, `--token-file` literal account isolation, SSRF/symlink/atomic-write/umask hardening, case-safe resumable export & CLI expansion)
+- **Gemini 4 Carbon, Gemini 4 Neon & GPT-6.3 Astra** — v0.5.0 / v0.5.1 (Google Antigravity plugin, Nano Banana 3 icon, `--token-file` literal account isolation, SSRF/symlink/atomic-write/umask hardening, case-safe resumable export, live API alignment & self-profile lookup)
 
 License: MIT
