@@ -23,22 +23,26 @@ The `[qr]` extra installs `qrcode` (plus `Pillow>=13.0` on Python 3.11+; on Pyth
 
 ### Google Antigravity Plugin
 
-This repository ships an `.antigravity-plugin/plugin.json` manifest (symmetric with `.claude-plugin/` and `.codex-plugin/`) and packaged skill (`skills/jike/SKILL.md`):
+This repository ships an `.antigravity-plugin/plugin.json` manifest (the official multi-provider layout alongside `.claude-plugin/` and `.codex-plugin/`) and packaged skill (`skills/jike/SKILL.md`):
 
 ```bash
+# Option A: Install directly from GitHub via agy CLI (recommended)
+agy plugin install https://github.com/MidnightDarling/jike-skill
+
+# Option B: Clone and symlink into global plugins (updates live on git pull)
 git clone https://github.com/MidnightDarling/jike-skill.git ~/projects/jike-skill
-
-# Option A: Symlink for live updates on git pull (discovered live without restarting)
+mkdir -p ~/.gemini/config/plugins
 ln -s ~/projects/jike-skill ~/.gemini/config/plugins/jike
+# (or snapshot-install locally: agy plugin install ~/projects/jike-skill)
 
-# Option B: Snapshot install via agy CLI
-agy plugin install ~/projects/jike-skill
+# Install the CLI so `jike` is ready on PATH (or use `pip install "jike-skill[qr]"`)
+uv tool install "git+https://github.com/MidnightDarling/jike-skill.git[qr]"
 
-# Optional: strict manifest & bundle check
-agy plugin validate ~/projects/jike-skill --strict
+# Optional: validate manifest & bundle against Antigravity's strict loader
+agy plugin validate https://github.com/MidnightDarling/jike-skill --strict
 ```
 
-Once installed, **Jike (即刻)** is available in Antigravity Customizations / Plugins and activates automatically whenever you mention Jike / 即刻.
+Once installed, **Jike (即刻)** appears under **Plugins > Installed** in the Antigravity App (and `agy plugin list` in the CLI). Invoke `/jike` directly in chat, click a starter prompt chip on the plugin card, or simply mention Jike / 即刻 in natural language.
 
 ### Codex Plugin
 
