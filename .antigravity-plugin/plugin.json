@@ -1,4 +1,5 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "jike",
   "displayName": "Jike (即刻)",
   "version": "0.5.2",
@@ -14,5 +15,15 @@
     "url": "https://github.com/MidnightDarling"
   },
   "homepage": "https://github.com/MidnightDarling/jike-skill",
-  "repository": "https://github.com/MidnightDarling/jike-skill"
+  "repository": "https://github.com/MidnightDarling/jike-skill",
+  "license": "MIT",
+  "keywords": [
+    "jike",
+    "即刻",
+    "social",
+    "chinese-social",
+    "qr-login",
+    "export",
+    "antigravity-plugin"
+  ]
 }

@@ -23,10 +23,15 @@ The `[qr]` extra installs `qrcode` (plus `Pillow>=13.0` on Python 3.11+; on Pyth
 
 ### Google Antigravity Plugin
 
-This repository ships a root `plugin.json` manifest and packaged skill (`skills/jike/SKILL.md`). Install it with `agy`:
+This repository ships an `.antigravity-plugin/plugin.json` manifest (symmetric with `.claude-plugin/` and `.codex-plugin/`) and packaged skill (`skills/jike/SKILL.md`):
 
 ```bash
 git clone https://github.com/MidnightDarling/jike-skill.git ~/projects/jike-skill
+
+# Option A: Symlink for live updates on git pull (discovered live without restarting)
+ln -s ~/projects/jike-skill ~/.gemini/config/plugins/jike
+
+# Option B: Snapshot install via agy CLI
 agy plugin install ~/projects/jike-skill
 
 # Optional: strict manifest & bundle check
@@ -239,7 +244,8 @@ When `qrcode` is installed (`pip install "jike-skill[qr]"`), the QR is rendered 
 
 ```text
 jike-skill/
-├── plugin.json                # Google Antigravity plugin manifest
+├── .antigravity-plugin/
+│   └── plugin.json            # Google Antigravity plugin manifest
 ├── .codex-plugin/
 │   └── plugin.json            # Codex plugin manifest
 ├── .agents/plugins/

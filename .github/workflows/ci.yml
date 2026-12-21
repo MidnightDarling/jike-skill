@@ -55,7 +55,7 @@ jobs:
               raise SystemExit(f"pyproject.toml version mismatch: {match and match.group(1)} != {jike.__version__}")
 
           manifests = [
-              "plugin.json",
+              ".antigravity-plugin/plugin.json",
               ".codex-plugin/plugin.json",
               ".claude-plugin/plugin.json",
               ".claude-plugin/marketplace.json",
@@ -100,10 +100,11 @@ jobs:
           wheel = max(Path("/tmp/jike-wheel").glob("jike_skill-*.whl"))
           required = {
               "jike/client_cli.py",
+              "jike/compact.py",
               "jike/export.py",
               "jike/export_utils.py",
               "jike_skill/SKILL.md",
-              "jike_skill/plugin.json",
+              "jike_skill/.antigravity-plugin/plugin.json",
               "jike_skill/scripts/auth.py",
               "jike_skill/scripts/client.py",
               "jike_skill/scripts/export.py",

@@ -62,7 +62,7 @@ packages = ["src/jike"]
 "references/api.md" = "jike_skill/references/api.md"
 "SKILL.md" = "jike_skill/SKILL.md"
 "SECURITY.md" = "jike_skill/SECURITY.md"
-"plugin.json" = "jike_skill/plugin.json"
+".antigravity-plugin/plugin.json" = "jike_skill/.antigravity-plugin/plugin.json"
 "skills/jike/SKILL.md" = "jike_skill/skills/jike/SKILL.md"
 "assets/app-icon.png" = "jike_skill/assets/app-icon.png"
 
