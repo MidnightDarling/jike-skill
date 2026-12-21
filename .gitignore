@@ -13,6 +13,9 @@ dist/
 *_images/
 posts.md
 posts.json
+tokens.json
+*tokens.json
+*.checkpoint.json
 security_best_practices_report.md
 
 # macOS resource forks (appear when working tree lives on exFAT/SMB)

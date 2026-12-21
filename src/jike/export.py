@@ -1,109 +1,195 @@
-"""CLI and API calls for exporting Jike posts."""
+"""CLI and pagination workflow for exporting Jike posts."""
+
 import argparse
+import inspect
 import json
-import os
+from pathlib import Path
 import sys
 import time
-from pathlib import Path
-from typing import Optional
-from urllib.parse import quote
+from typing import Any, Optional
+
 import requests
 
-from .export_utils import atomic_write, export_to_markdown, json_path_for, validate_username
-from .types import API_BASE, DEFAULT_HEADERS, JikeResponse, REQUEST_TIMEOUT_SEC
+from .client import JikeClient
+from .export_utils import (
+    atomic_write,
+    ensure_safe_images_dir,
+    export_to_markdown,
+    json_path_for,
+    safe_filename_stem,
+    validate_username,
+)
+from .types import (
+    JikeResponse,
+    SafeArgumentParser,
+    TokenPair,
+    add_auth_arguments,
+    format_cli_error,
+    resolve_cli_tokens,
+    save_token_file,
+    warn_process_visible_tokens,
+)
 
 RATE_LIMIT_DELAY = 0.5
 
-def _headers(access_token: str) -> dict:
-    return {**DEFAULT_HEADERS, "Content-Type": "application/json", "x-jike-access-token": access_token}
 
-def _refresh(refresh_token: str, access_token: Optional[str] = None) -> tuple[str, str]:
-    resp = requests.post(
-        f"{API_BASE}/app_auth_tokens.refresh",
-        headers={**DEFAULT_HEADERS, "Content-Type": "application/json", "x-jike-refresh-token": refresh_token},
-        json={},
-        timeout=REQUEST_TIMEOUT_SEC,
-    )
-    resp.raise_for_status()
-    return (
-        resp.headers.get("x-jike-access-token", access_token or ""),
-        resp.headers.get("x-jike-refresh-token", refresh_token),
-    )
+def _normalize_cursor(cursor: Any) -> Optional[Any]:
+    return cursor if cursor else None
 
-def _retry_after(resp: requests.Response) -> float:
-    try:
-        return min(max(float(resp.headers.get("Retry-After", "1")), 0), 30)
-    except ValueError:
-        return 1.0
 
-def _api_call(
-    method: str, path: str, at: str, rt: str, retry: bool = True, retry_429: bool = True, **kwargs
+def fetch_user_profile(
+    username: str,
+    at: str = "",
+    rt: str = "",
+    client: Optional[JikeClient] = None,
 ) -> tuple[JikeResponse, str, str]:
-    resp = requests.request(method, f"{API_BASE}{path}", headers=_headers(at), timeout=REQUEST_TIMEOUT_SEC, **kwargs)
-    if resp.status_code == 401 and retry:
-        at, rt = _refresh(rt, at)
-        return _api_call(method, path, at, rt, retry=False, **kwargs)
-    if resp.status_code == 429 and retry_429:
-        time.sleep(_retry_after(resp))
-        return _api_call(method, path, at, rt, retry_429=False, **kwargs)
-    resp.raise_for_status()
-    return (resp.json() if resp.content else {}), at, rt
+    active = client or JikeClient(TokenPair(at, rt))
+    data = active.profile(username)
+    return data, active.tokens.access_token, active.tokens.refresh_token
 
-def fetch_user_profile(username: str, at: str, rt: str) -> tuple[JikeResponse, str, str]:
-    return _api_call("GET", f"/1.0/users/profile?username={quote(username, safe='')}", at, rt)
 
-def fetch_user_posts(username: str, at: str, rt: str, load_more_key: Optional[dict] = None) -> tuple[JikeResponse, str, str]:
-    body: dict = {"username": username}
-    if load_more_key:
-        body["loadMoreKey"] = load_more_key
-    return _api_call("POST", "/1.0/userPost/listMore", at, rt, json=body)
+def fetch_user_posts(
+    username: str,
+    at: str = "",
+    rt: str = "",
+    load_more_key: Optional[Any] = None,
+    client: Optional[JikeClient] = None,
+) -> tuple[JikeResponse, str, str]:
+    active = client or JikeClient(TokenPair(at, rt))
+    data = active.user_posts(username, limit=None, load_more_key=_normalize_cursor(load_more_key))
+    return data, active.tokens.access_token, active.tokens.refresh_token
 
-def _load_checkpoint(path: Path, username: str) -> tuple[list[dict], Optional[dict]]:
+
+def _validate_posts_page(payload: Any) -> tuple[list[dict], Optional[Any]]:
+    if not isinstance(payload, dict):
+        raise ValueError("invalid user_posts response: expected JSON object")
+    if payload.get("success") is False:
+        raise ValueError("user_posts response indicated failure (success=false)")
+    if "data" not in payload or not isinstance(payload["data"], list):
+        raise ValueError("invalid user_posts response: 'data' must be a list")
+    batch = payload["data"]
+    if any(not isinstance(item, dict) for item in batch):
+        raise ValueError("invalid user_posts response: post entries must be JSON objects")
+    return batch, _normalize_cursor(payload.get("loadMoreKey"))
+
+
+def _load_checkpoint(path: Path, username: str) -> tuple[list[dict], Optional[Any]]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError("invalid checkpoint file") from exc
-    if data.get("username") != username or not isinstance(data.get("posts"), list):
+    if not isinstance(data, dict):
+        raise ValueError("invalid checkpoint format")
+    if data.get("username") != username:
         raise ValueError("checkpoint does not match username")
-    return data["posts"], data.get("loadMoreKey")
+    if "posts" not in data or not isinstance(data["posts"], list):
+        raise ValueError("checkpoint missing valid posts list")
+    if any(not isinstance(item, dict) for item in data["posts"]):
+        raise ValueError("checkpoint contains non-object post entry")
+    if "loadMoreKey" not in data:
+        raise ValueError("checkpoint missing loadMoreKey completion state")
+    return list(data["posts"]), _normalize_cursor(data["loadMoreKey"])
 
-def _save_checkpoint(path: Path, username: str, posts: list[dict], load_more_key: Optional[dict]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"username": username, "posts": posts, "loadMoreKey": load_more_key}
+
+def _save_checkpoint(path: Path, username: str, posts: list[dict], load_more_key: Optional[Any]) -> None:
+    payload = {"username": username, "posts": posts, "loadMoreKey": _normalize_cursor(load_more_key)}
     atomic_write(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+
+
+def _cursor_fingerprint(cursor: Any) -> str:
+    try:
+        return json.dumps(cursor, sort_keys=True, ensure_ascii=False)
+    except TypeError:
+        return repr(cursor)
+
+
+def _supports_client_kwarg(fn: Any) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "client" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
 
 def fetch_all_posts(
     username: str,
-    at: str,
-    rt: str,
+    at: str = "",
+    rt: str = "",
     checkpoint_path: Optional[Path] = None,
     resume: bool = False,
+    client: Optional[JikeClient] = None,
 ) -> tuple[list[dict], str, str]:
-    posts, load_more_key = _load_checkpoint(checkpoint_path, username) if resume and checkpoint_path else ([], None)
-    if resume and posts and load_more_key is None:
-        return posts, at, rt
+    if resume:
+        if checkpoint_path is None:
+            raise ValueError("--resume requires --checkpoint")
+        posts, load_more_key = _load_checkpoint(checkpoint_path, username)
+        if load_more_key is None:
+            out_at = client.tokens.access_token if client is not None else at
+            out_rt = client.tokens.refresh_token if client is not None else rt
+            return posts, out_at, out_rt
+    else:
+        posts, load_more_key = [], None
+
+    seen_ids: set[str] = {str(p["id"]) for p in posts if p.get("id")}
+    seen_cursors: set[str] = set()
+    if load_more_key is not None:
+        seen_cursors.add(_cursor_fingerprint(load_more_key))
+
+    active = client if client is not None else JikeClient(TokenPair(at, rt))
+    pass_client = _supports_client_kwarg(fetch_user_posts)
+
     page = 0
     while True:
         page += 1
         print(f"  Fetching page {page}...", file=sys.stderr, end="", flush=True)
-        data, at, rt = fetch_user_posts(username, at, rt, load_more_key=load_more_key)
-        batch = data.get("data", [])
-        posts.extend(batch)
+        if pass_client:
+            payload, at, rt = fetch_user_posts(username, at, rt, load_more_key=load_more_key, client=active)
+        else:
+            payload, at, rt = fetch_user_posts(username, at, rt, load_more_key=load_more_key)
+
+        batch, next_key = _validate_posts_page(payload)
+        if next_key is not None:
+            fp = _cursor_fingerprint(next_key)
+            if fp in seen_cursors:
+                raise ValueError("export aborted: pagination cursor did not advance")
+            seen_cursors.add(fp)
+
+        for item in batch:
+            pid = item.get("id")
+            if pid is not None and pid != "":
+                spid = str(pid)
+                if spid in seen_ids:
+                    continue
+                seen_ids.add(spid)
+            posts.append(item)
+
         print(f" got {len(batch)} posts (total: {len(posts)})", file=sys.stderr)
-        load_more_key = data.get("loadMoreKey")
+        load_more_key = next_key
         if checkpoint_path:
             _save_checkpoint(checkpoint_path, username, posts, load_more_key)
-        if not load_more_key or not batch:
-            return posts, at, rt
+        if load_more_key is None:
+            out_at = client.tokens.access_token if client is not None else at
+            out_rt = client.tokens.refresh_token if client is not None else rt
+            return posts, out_at, out_rt
         time.sleep(RATE_LIMIT_DELAY)
 
+
+def _ensure_distinct_paths(named_paths: list[tuple[str, Optional[Path]]]) -> None:
+    resolved_owners: dict[Path, str] = {}
+    for label, raw_path in named_paths:
+        if raw_path is None:
+            continue
+        canonical = raw_path.expanduser().resolve(strict=False)
+        existing_owner = resolved_owners.get(canonical)
+        if existing_owner is not None:
+            raise ValueError(f"conflicting file paths: {existing_owner} and {label} both resolve to {canonical}")
+        resolved_owners[canonical] = label
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Export Jike posts to Markdown")
-    access_env = os.getenv("JIKE_ACCESS_TOKEN") or None
-    refresh_env = os.getenv("JIKE_REFRESH_TOKEN") or None
+    parser = SafeArgumentParser(description="Export Jike posts to Markdown", require_auth=True)
+    add_auth_arguments(parser)
     parser.add_argument("--username", required=True)
-    parser.add_argument("--access-token", default=access_env, required=access_env is None)
-    parser.add_argument("--refresh-token", default=refresh_env, required=refresh_env is None)
     parser.add_argument("--output", "-o")
     parser.add_argument("--download-images", action="store_true")
     parser.add_argument("--images-dir")
@@ -112,39 +198,72 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resume", action="store_true", help="Resume from --checkpoint")
     return parser
 
+
 def _warn_process_visible_tokens(argv: list[str]) -> None:
-    if "--access-token" in argv or "--refresh-token" in argv:
-        print("[!] Token flags may be visible to other local users; prefer env vars.", file=sys.stderr)
+    warn_process_visible_tokens(argv)
+
 
 def main(argv: Optional[list[str]] = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    _warn_process_visible_tokens(argv)
+    warn_process_visible_tokens(argv)
     parser = _build_parser()
     args = parser.parse_args(argv)
     try:
-        stem = validate_username(args.username)
+        username = validate_username(args.username)
+        stem = safe_filename_stem(username)
     except ValueError as exc:
         parser.error(str(exc))
     if args.resume and not args.checkpoint:
         parser.error("--resume requires --checkpoint")
+
+    tokens, token_file = resolve_cli_tokens(args, parser)
     output_path = args.output or f"{stem}_jike_export.md"
-    images_dir = Path(args.images_dir or f"{stem}_images") if args.download_images else None
+    markdown_file = None if output_path == "-" else Path(output_path)
+    output_dir = Path.cwd() if markdown_file is None else markdown_file.resolve(strict=False).parent
+
+    if args.download_images:
+        if args.images_dir:
+            images_dir: Optional[Path] = Path(args.images_dir)
+        elif markdown_file is not None:
+            images_dir = markdown_file.parent / f"{stem}_images"
+        else:
+            images_dir = Path(f"{stem}_images")
+    else:
+        images_dir = None
+
     checkpoint_path = Path(args.checkpoint) if args.checkpoint else None
-    at, rt = args.access_token, args.refresh_token
+    json_dump_path = json_path_for(output_path, username) if args.json_dump else None
+
     try:
-        print(f"Fetching profile for @{args.username}...", file=sys.stderr)
-        profile_data, at, rt = fetch_user_profile(args.username, at, rt)
-        user_info = profile_data.get("user", profile_data)
-        print(f"Fetching all posts for @{args.username}...", file=sys.stderr)
-        posts, _, _ = fetch_all_posts(args.username, at, rt, checkpoint_path, args.resume)
-        if args.json_dump:
-            path = json_path_for(output_path, args.username)
-            atomic_write(path, json.dumps(posts, ensure_ascii=False, indent=2) + "\n")
-            print(f"Raw JSON saved to: {path}", file=sys.stderr)
-        export_to_markdown(posts, user_info, output_path, args.download_images, images_dir)
-    except requests.RequestException as exc:
-        print(json.dumps({"error": exc.__class__.__name__}), file=sys.stderr)
-        sys.exit(1)
+        _ensure_distinct_paths(
+            [
+                ("--token-file", token_file),
+                ("--output", markdown_file),
+                ("--json-dump output", json_dump_path),
+                ("--checkpoint", checkpoint_path),
+            ]
+        )
     except ValueError as exc:
-        print(json.dumps({"error": exc.__class__.__name__}), file=sys.stderr)
+        parser.error(str(exc))
+
+    on_changed = (lambda updated: save_token_file(token_file, updated)) if token_file is not None else None
+    try:
+        if images_dir is not None:
+            ensure_safe_images_dir(images_dir, output_dir)
+        with requests.Session() as session:
+            client = JikeClient(tokens, on_tokens_changed=on_changed, session=session)
+            print(f"Fetching profile for @{username}...", file=sys.stderr)
+            profile_data, _, _ = fetch_user_profile(username, client=client)
+            user_info = profile_data.get("user", profile_data) if isinstance(profile_data, dict) else {}
+            print(f"Fetching all posts for @{username}...", file=sys.stderr)
+            posts, _, _ = fetch_all_posts(username, checkpoint_path=checkpoint_path, resume=args.resume, client=client)
+        if json_dump_path is not None:
+            atomic_write(json_dump_path, json.dumps(posts, ensure_ascii=False, indent=2) + "\n")
+            print(f"Raw JSON saved to: {json_dump_path}", file=sys.stderr)
+        export_to_markdown(posts, user_info, output_path, args.download_images, images_dir)
+    except (requests.RequestException, OSError, ValueError) as exc:
+        print(json.dumps({"error": format_cli_error(exc)}), file=sys.stderr)
         sys.exit(1)
+    except KeyboardInterrupt:
+        print(json.dumps({"error": "interrupted"}), file=sys.stderr)
+        sys.exit(130)

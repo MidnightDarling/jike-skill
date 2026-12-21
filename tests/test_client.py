@@ -847,8 +847,9 @@ class TestDispatch:
 
     def test_all_commands_registered(self):
         expected = {
-            "feed", "post", "delete-post", "comment",
-            "delete-comment", "search", "profile", "user-posts", "notifications",
+            "feed", "get-post", "post", "delete-post", "comment",
+            "delete-comment", "search", "profile", "followers",
+            "following", "user-posts", "notifications",
         }
         assert set(_DISPATCH.keys()) == expected
 
@@ -1000,3 +1001,179 @@ class TestClientMain:
         output = json.loads(captured.out)
         assert "unread" in output
         assert "list" in output
+
+    def test_equals_style_token_flag_prints_warning(self, capsys):
+        from jike.client_cli import _warn_process_visible_tokens
+
+        _warn_process_visible_tokens(["--access-token=secret", "feed"])
+        assert "Token flags may be visible" in capsys.readouterr().err
+
+    @patch("jike.client.requests.request")
+    def test_user_posts_cli_parses_json_cursor(self, mock_request):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.content = b'{"data": []}'
+        mock_resp.json.return_value = {"data": []}
+        mock_request.return_value = mock_resp
+
+        main([
+            "--access-token", "a", "--refresh-token", "r",
+            "user-posts", "--username", "alice",
+            "--load-more-key", '{"lastId": "post-99"}',
+        ])
+
+        body = mock_request.call_args[1]["json"]
+        assert body["loadMoreKey"] == {"lastId": "post-99"}
+
+    @patch("jike.client.requests.request")
+    def test_get_post_followers_following_cli(self, mock_request, capsys):
+        def route(method, url, **kwargs):
+            resp = MagicMock()
+            resp.status_code = 200
+            if "originalPosts/get" in url:
+                payload = {"data": {"id": "p-1"}}
+            elif "getFollowerList" in url:
+                payload = {"data": [{"username": "follower_only"}]}
+            elif "getFollowingList" in url:
+                payload = {"data": [{"username": "following_only"}]}
+            else:
+                raise AssertionError(f"Unexpected URL: {url}")
+            resp.content = json.dumps(payload).encode("utf-8")
+            resp.json.return_value = payload
+            return resp
+
+        mock_request.side_effect = route
+
+        main(["--access-token", "a", "--refresh-token", "r", "get-post", "--post-id", "p-1"])
+        assert "originalPosts/get?id=p-1" in mock_request.call_args[0][1]
+        assert json.loads(capsys.readouterr().out) == {"data": {"id": "p-1"}}
+
+        main(["--access-token", "a", "--refresh-token", "r", "followers", "--user-id", "u-1"])
+        assert "/1.0/userRelation/getFollowerList" in mock_request.call_args[0][1]
+        assert mock_request.call_args[1]["json"] == {"userId": "u-1"}
+        assert json.loads(capsys.readouterr().out) == {"data": [{"username": "follower_only"}]}
+
+        main(["--access-token", "a", "--refresh-token", "r", "following", "--user-id", "u-1"])
+        assert "/1.0/userRelation/getFollowingList" in mock_request.call_args[0][1]
+        assert mock_request.call_args[1]["json"] == {"userId": "u-1"}
+        assert json.loads(capsys.readouterr().out) == {"data": [{"username": "following_only"}]}
+
+    @patch("jike.client.time.sleep")
+    @patch("jike.client.requests.post")
+    @patch("jike.client.requests.request")
+    def test_alternating_401_and_429_is_bounded(
+        self, mock_request, mock_post, mock_sleep, token_pair
+    ):
+        r401 = MagicMock()
+        r401.status_code = 401
+        r401.raise_for_status.side_effect = requests.HTTPError("401")
+        r429 = MagicMock()
+        r429.status_code = 429
+        r429.headers = {"Retry-After": "0"}
+        r429.raise_for_status.side_effect = requests.HTTPError("429")
+        mock_request.side_effect = [r401, r429, r401]
+
+        refresh_resp = MagicMock()
+        refresh_resp.raise_for_status.return_value = None
+        refresh_resp.headers = {"x-jike-access-token": "new-a", "x-jike-refresh-token": "new-r"}
+        refresh_resp.json.side_effect = ValueError()
+        mock_post.return_value = refresh_resp
+
+        client = JikeClient(token_pair)
+        with pytest.raises(requests.HTTPError):
+            client.feed()
+
+        assert mock_request.call_count == 3
+
+    def test_client_uses_injected_session(self, token_pair):
+        session = MagicMock(spec=requests.Session)
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.content = b'{"data": []}'
+        mock_resp.json.return_value = {"data": []}
+        session.request.return_value = mock_resp
+
+        client = JikeClient(token_pair, session=session)
+        assert client.feed() == {"data": []}
+        session.request.assert_called_once()
+
+    @patch("jike.auth.requests.post")
+    @patch("jike.client.requests.request")
+    def test_concurrent_401_refreshes_only_once(self, mock_request, mock_post, token_pair):
+        import threading
+
+        barrier = threading.Barrier(2)
+
+        def fake_request(method, url, headers=None, **kwargs):
+            resp = MagicMock()
+            if headers and headers.get("x-jike-access-token") == token_pair.access_token:
+                barrier.wait(timeout=2)
+                resp.status_code = 401
+                return resp
+            resp.status_code = 200
+            resp.content = b'{"ok": true}'
+            resp.json.return_value = {"ok": True}
+            return resp
+
+        mock_request.side_effect = fake_request
+        refresh_resp = MagicMock()
+        refresh_resp.raise_for_status.return_value = None
+        refresh_resp.headers = {"x-jike-access-token": "fresh-a", "x-jike-refresh-token": "fresh-r"}
+        refresh_resp.json.side_effect = ValueError()
+        mock_post.return_value = refresh_resp
+
+        changed: list[TokenPair] = []
+        client = JikeClient(token_pair, on_tokens_changed=changed.append)
+        results: list[dict] = []
+
+        def worker():
+            results.append(client.feed())
+
+        t1 = threading.Thread(target=worker)
+        t2 = threading.Thread(target=worker)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+
+        assert results == [{"ok": True}, {"ok": True}]
+        assert mock_post.call_count == 1
+        assert len(changed) == 1
+        assert changed[0].access_token == "fresh-a"
+
+    @patch("jike.auth.requests.post")
+    @patch("jike.client.requests.request")
+    def test_token_file_cli_persists_rotated_tokens_on_401(
+        self, mock_request, mock_post, tmp_path, monkeypatch
+    ):
+        monkeypatch.delenv("JIKE_ACCESS_TOKEN", raising=False)
+        monkeypatch.delenv("JIKE_REFRESH_TOKEN", raising=False)
+        tf = tmp_path / "tokens.json"
+        tf.write_text('{"access_token": "old-a", "refresh_token": "old-r"}', encoding="utf-8")
+
+        r401 = MagicMock()
+        r401.status_code = 401
+        r200 = MagicMock()
+        r200.status_code = 200
+        r200.content = b'{"data": []}'
+        r200.json.return_value = {"data": []}
+        mock_request.side_effect = [r401, r200]
+
+        refresh_resp = MagicMock()
+        refresh_resp.raise_for_status.return_value = None
+        refresh_resp.headers = {"x-jike-access-token": "rot-a", "x-jike-refresh-token": "rot-r"}
+        refresh_resp.json.side_effect = ValueError()
+        mock_post.return_value = refresh_resp
+
+        main(["--token-file", str(tf), "feed", "--load-more-key", '{"lastId":"1"}'])
+
+        saved = json.loads(tf.read_text(encoding="utf-8"))
+        assert saved == {"access_token": "rot-a", "refresh_token": "rot-r"}
+        assert mock_request.call_args[1]["json"]["loadMoreKey"] == {"lastId": "1"}
+
+    def test_retry_after_nan_defaults_safely(self):
+        from jike.client import _retry_after
+
+        resp = MagicMock()
+        resp.headers = {"Retry-After": "NaN"}
+        assert _retry_after(resp) == 1.0

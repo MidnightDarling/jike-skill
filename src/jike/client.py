@@ -1,43 +1,69 @@
-import time
+"""Jike HTTP API client with thread-safe 401 refresh and 429 Retry-After handling."""
+
+import math
 from threading import Lock
-from typing import Callable, Optional
+import time
+from typing import Any, Callable, Optional
 from urllib.parse import quote
 
 import requests
 
+from .auth import refresh_tokens
 from .types import API_BASE, DEFAULT_HEADERS, JikeResponse, REQUEST_TIMEOUT_SEC, TokenPair
 
 TokenCallback = Callable[[TokenPair], None]
 
+
 def _quoted(value: str) -> str:
     return quote(str(value), safe="")
 
+
 def _retry_after(resp: requests.Response) -> float:
     try:
-        return min(max(float(resp.headers.get("Retry-After", "1")), 0), 30)
+        parsed = float(resp.headers.get("Retry-After", "1"))
+        if not math.isfinite(parsed):
+            return 1.0
+        return min(max(parsed, 0.0), 30.0)
     except ValueError:
         return 1.0
 
+
 class JikeClient:
+    """Jike API client.
+
+    Note: ``_refresh_lock`` serializes token refreshes across threads, while an
+    injected ``requests.Session`` should not be shared across threads without
+    external synchronization (per ``requests`` library thread-safety rules).
+    """
+
     def __init__(
         self,
         tokens: TokenPair,
         on_tokens_changed: Optional[TokenCallback] = None,
+        session: Optional[requests.Session] = None,
     ):
         self._tokens = tokens
         self._on_tokens_changed = on_tokens_changed
+        self._session = session
         self._refresh_lock = Lock()
 
     @property
     def tokens(self) -> TokenPair:
         return self._tokens
 
-    def _headers(self) -> dict:
-        return {
+    def _headers(
+        self,
+        method: str = "POST",
+        access_token: Optional[str] = None,
+    ) -> dict[str, str]:
+        token = self._tokens.access_token if access_token is None else access_token
+        hdrs = {
             **DEFAULT_HEADERS,
-            "Content-Type": "application/json",
-            "x-jike-access-token": self._tokens.access_token,
+            "x-jike-access-token": token,
         }
+        if method.upper() != "GET":
+            hdrs["Content-Type"] = "application/json"
+        return hdrs
 
     def _request(
         self,
@@ -47,45 +73,56 @@ class JikeClient:
         retry_on_429: bool = True,
         **kwargs,
     ) -> JikeResponse:
-        resp = requests.request(
+        sent_tokens = self._tokens
+        headers = self._headers(method=method, access_token=sent_tokens.access_token)
+        extra_headers = kwargs.pop("headers", None)
+        if extra_headers:
+            headers.update(extra_headers)
+        timeout = kwargs.pop("timeout", REQUEST_TIMEOUT_SEC)
+
+        requester = self._session.request if self._session is not None else requests.request
+        resp = requester(
             method,
             f"{API_BASE}{path}",
-            headers=self._headers(),
-            timeout=REQUEST_TIMEOUT_SEC,
+            headers=headers,
+            timeout=timeout,
             **kwargs,
         )
         if resp.status_code == 401 and retry_on_401:
-            self._refresh(previous_access_token=self._tokens.access_token)
-            return self._request(method, path, retry_on_401=False, **kwargs)
+            self._refresh(previous_access_token=sent_tokens.access_token)
+            return self._request(
+                method,
+                path,
+                retry_on_401=False,
+                retry_on_429=retry_on_429,
+                headers=extra_headers,
+                timeout=timeout,
+                **kwargs,
+            )
         if resp.status_code == 429 and retry_on_429:
             time.sleep(_retry_after(resp))
-            return self._request(method, path, retry_on_429=False, **kwargs)
+            return self._request(
+                method,
+                path,
+                retry_on_401=retry_on_401,
+                retry_on_429=False,
+                headers=extra_headers,
+                timeout=timeout,
+                **kwargs,
+            )
         resp.raise_for_status()
         return resp.json() if resp.content else {}
 
     def _refresh(self, previous_access_token: Optional[str] = None) -> None:
         with self._refresh_lock:
-            if previous_access_token and self._tokens.access_token != previous_access_token:
+            if previous_access_token is not None and self._tokens.access_token != previous_access_token:
                 return
-            resp = requests.post(
-                f"{API_BASE}/app_auth_tokens.refresh",
-                headers={
-                    **DEFAULT_HEADERS,
-                    "Content-Type": "application/json",
-                    "x-jike-refresh-token": self._tokens.refresh_token,
-                },
-                json={},
-                timeout=REQUEST_TIMEOUT_SEC,
-            )
-            resp.raise_for_status()
-            self._tokens = TokenPair(
-                access_token=resp.headers.get("x-jike-access-token", self._tokens.access_token),
-                refresh_token=resp.headers.get("x-jike-refresh-token", self._tokens.refresh_token),
-            )
-            if self._on_tokens_changed:
+            before = self._tokens
+            self._tokens = refresh_tokens(before, session=self._session)
+            if self._on_tokens_changed and self._tokens != before:
                 self._on_tokens_changed(self._tokens)
 
-    def feed(self, limit: int = 20, load_more_key: Optional[str] = None) -> JikeResponse:
+    def feed(self, limit: int = 20, load_more_key: Optional[Any] = None) -> JikeResponse:
         body: dict[str, object] = {"limit": limit}
         if load_more_key:
             body["loadMoreKey"] = load_more_key
@@ -106,11 +143,7 @@ class JikeClient:
             body["topicIds"] = topic_ids
         if link_info:
             body["linkInfo"] = link_info
-        return self._request(
-            "POST",
-            "/1.0/originalPosts/create",
-            json=body,
-        )
+        return self._request("POST", "/1.0/originalPosts/create", json=body)
 
     def delete_post(self, post_id: str) -> JikeResponse:
         return self._request("POST", "/1.0/originalPosts/remove", json={"id": post_id})
@@ -149,7 +182,7 @@ class JikeClient:
         self,
         keyword: str,
         limit: int = 20,
-        load_more_key: Optional[str] = None,
+        load_more_key: Optional[Any] = None,
     ) -> JikeResponse:
         body: dict[str, object] = {"keyword": keyword, "limit": limit}
         if load_more_key:
@@ -159,27 +192,26 @@ class JikeClient:
     def user_posts(
         self,
         username: str,
-        limit: int = 20,
-        load_more_key: Optional[str] = None,
+        limit: Optional[int] = 20,
+        load_more_key: Optional[Any] = None,
     ) -> JikeResponse:
-        body: dict[str, object] = {"username": username, "limit": limit}
+        body: dict[str, object] = {"username": username}
+        if limit is not None:
+            body["limit"] = limit
         if load_more_key:
             body["loadMoreKey"] = load_more_key
         return self._request("POST", "/1.0/userPost/listMore", json=body)
 
     def profile(self, username: str) -> JikeResponse:
-        return self._request(
-            "GET",
-            f"/1.0/users/profile?username={_quoted(username)}",
-        )
+        return self._request("GET", f"/1.0/users/profile?username={_quoted(username)}")
 
-    def followers(self, user_id: str, load_more_key: Optional[str] = None) -> JikeResponse:
+    def followers(self, user_id: str, load_more_key: Optional[Any] = None) -> JikeResponse:
         body: dict[str, object] = {"userId": user_id}
         if load_more_key:
             body["loadMoreKey"] = load_more_key
         return self._request("POST", "/1.0/userRelation/getFollowerList", json=body)
 
-    def following(self, user_id: str, load_more_key: Optional[str] = None) -> JikeResponse:
+    def following(self, user_id: str, load_more_key: Optional[Any] = None) -> JikeResponse:
         body: dict[str, object] = {"userId": user_id}
         if load_more_key:
             body["loadMoreKey"] = load_more_key
@@ -188,7 +220,7 @@ class JikeClient:
     def unread_notifications(self) -> JikeResponse:
         return self._request("GET", "/1.0/notifications/unread")
 
-    def list_notifications(self, load_more_key: Optional[str] = None) -> JikeResponse:
+    def list_notifications(self, load_more_key: Optional[Any] = None) -> JikeResponse:
         body: dict[str, object] = {}
         if load_more_key:
             body["loadMoreKey"] = load_more_key

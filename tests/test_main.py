@@ -76,3 +76,9 @@ class TestMainDispatch:
         assert "auth" in out
         assert "export" in out
         assert "feed" in out
+
+    @patch("jike.__main__.sys.argv", ["jike", "--token-file", "t.json", "export", "--username", "alice"])
+    def test_leading_token_file_forwards_to_export(self):
+        with patch("jike.export.main") as mock_export_main:
+            main()
+            mock_export_main.assert_called_once_with(["--token-file", "t.json", "--username", "alice"])

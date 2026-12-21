@@ -30,7 +30,7 @@ from jike.auth import (
     POLL_TIMEOUT_SEC,
     QRRender,
     _extract_tokens,
-    _write_qr_html,
+    _write_token_file,
     authenticate,
     build_qr_payload,
     create_session,
@@ -39,6 +39,7 @@ from jike.auth import (
     refresh_tokens,
     render_qr,
 )
+from jike.auth import _write_qr_html
 from jike.types import TokenPair
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\nfake"
@@ -787,3 +788,44 @@ class TestAuthMain:
         output = json.loads(captured.out)
         assert output["access_token"] == token_pair.access_token
         assert output["refresh_token"] == token_pair.refresh_token
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX-only mode bits")
+    def test_write_token_file_tightens_existing_0644_permissions(self, token_pair, tmp_path):
+        target = tmp_path / "nested" / "tokens.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("{}", encoding="utf-8")
+        os.chmod(target, 0o644)
+
+        _write_token_file(target, token_pair)
+
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+        assert json.loads(target.read_text(encoding="utf-8")) == token_pair.to_dict()
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX symlink test")
+    def test_write_token_file_rejects_symlink(self, token_pair, tmp_path):
+        victim = tmp_path / "victim.txt"
+        victim.write_text("keep-me", encoding="utf-8")
+        link = tmp_path / "tokens.json"
+        link.symlink_to(victim)
+
+        with pytest.raises(ValueError, match="symlink"):
+            _write_token_file(link, token_pair)
+
+        assert victim.read_text(encoding="utf-8") == "keep-me"
+
+    @patch("jike.auth.requests.post")
+    def test_refresh_tokens_supports_json_body(
+        self, mock_post, token_pair, new_access_token, new_refresh_token
+    ):
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.headers = {}
+        mock_resp.json.return_value = {
+            "x-jike-access-token": new_access_token,
+            "x-jike-refresh-token": new_refresh_token,
+        }
+        mock_post.return_value = mock_resp
+
+        result = refresh_tokens(token_pair)
+        assert result.access_token == new_access_token
+        assert result.refresh_token == new_refresh_token

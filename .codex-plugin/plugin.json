@@ -1,6 +1,6 @@
 {
   "name": "jike",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Jike (即刻) social network client for Codex agents: QR login, feed, posts, comments, search, notifications, and full-history export.",
   "author": {
     "name": "Alice and contributors"
@@ -29,8 +29,8 @@
       "Generate"
     ],
     "websiteURL": "https://github.com/MidnightDarling/jike-skill",
-    "composerIcon": "./assets/app-icon.svg",
-    "logo": "./assets/app-icon.svg",
+    "composerIcon": "./assets/app-icon.png",
+    "logo": "./assets/app-icon.png",
     "defaultPrompt": [
       "Use Jike to authenticate with a QR scan and read my following feed.",
       "Use Jike to search posts about AI and summarise the results.",

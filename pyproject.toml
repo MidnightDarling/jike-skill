@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "jike-skill"
-version = "0.4.2"
+version = "0.5.0"
 description = "Jike (即刻) client for humans and AI agents — QR login (HTML or ASCII), feed, posts, comments, search, export"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
 authors = [{ name = "Alice and contributors" }]
-keywords = ["jike", "即刻", "social", "ai-agent", "claude", "skill"]
+keywords = ["jike", "即刻", "social", "ai-agent", "antigravity", "claude", "codex", "skill"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -24,7 +24,10 @@ classifiers = [
 dependencies = ["requests>=2.31,<3"]
 
 [project.optional-dependencies]
-qr = ["qrcode[pil]>=7.4,<9", "Pillow>=12.2,<13"]
+qr = [
+    "qrcode>=7.4,<9",
+    "Pillow>=13.0,<15; python_version >= '3.11'",
+]
 dev = [
     "bandit[toml]>=1.7,<2",
     "pip-audit>=2.7,<3",
@@ -56,8 +59,9 @@ packages = ["src/jike"]
 "references/api.md" = "jike_skill/references/api.md"
 "SKILL.md" = "jike_skill/SKILL.md"
 "SECURITY.md" = "jike_skill/SECURITY.md"
+"plugin.json" = "jike_skill/plugin.json"
 "skills/jike/SKILL.md" = "jike_skill/skills/jike/SKILL.md"
-"assets/app-icon.svg" = "jike_skill/assets/app-icon.svg"
+"assets/app-icon.png" = "jike_skill/assets/app-icon.png"
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -43,8 +43,8 @@ jike://page.jk/web?url=https%3A%2F%2Fwww.okjike.com%2Faccount%2Fscan%3Fuuid%3D<u
 GET /sessions.wait_for_confirmation?uuid=<uuid>
 ```
 
-- `200` — Success. Body contains `access_token` and `refresh_token`
-- `400` — `SESSION_IN_WRONG_STATUS`, keep polling
+- `200` — Success. Body (or headers) contains `access_token` and `refresh_token`. `authenticate()` then immediately calls `/app_auth_tokens.refresh` once to normalize tokens before returning.
+- `400` — `SESSION_IN_WRONG_STATUS`, keep polling (`1s` interval, `60s` per-poll timeout, `180s` overall deadline; aborts early on `403`/`404`/`410` or 3 consecutive `5xx` errors).
 
 ### Refresh Tokens
 
@@ -54,7 +54,7 @@ Header: x-jike-refresh-token: <refresh_token>
 Body: {}
 ```
 
-Response headers contain refreshed `x-jike-access-token` and `x-jike-refresh-token`.
+Response headers (or JSON body) contain refreshed `x-jike-access-token` and `x-jike-refresh-token`. The client checks JSON body keys (`x-jike-*-token`, then `*_token`) first, then response headers, falling back to the previous token if a field is omitted.
 
 ---
 
@@ -180,11 +180,11 @@ Response:
 ```
 
 Notes:
-- Current implementation sends `limit`; the server may still apply its own page size
-- `loadMoreKey` is `null` or absent when no more posts exist
-- `loadMoreKey` is an object `{"lastId": "..."}`, not a string
-- `type` is `ORIGINAL_POST` or `REPOST`
-- `target` field is present only for reposts, containing the original post
+- `JikeClient.user_posts()` sends `limit` by default (`20`), and omits `limit` when `limit=None` (used by `jike export` so the server returns its full default page size)
+- `loadMoreKey` is `null`, empty, or absent when no more posts exist
+- `loadMoreKey` is typically an object `{"lastId": "..."}` (accepted by `--load-more-key` as a JSON string across all paginated CLI commands)
+- `type` is commonly `ORIGINAL_POST` or `REPOST`
+- `target` field holds the referenced original post on `REPOST` items as well as quote-style `ORIGINAL_POST` items
 - `pictures` is an array of objects with `picUrl`, `middlePicUrl`, `thumbnailUrl`
 
 ---
@@ -235,7 +235,10 @@ Body: { "loadMoreKey": "<optional>" }
 | Status | Meaning | Action |
 |--------|---------|--------|
 | `200` | Success | Process response |
-| `400` | Bad request / polling | Retry or check params |
+| `400` | Bad request / polling | Retry during QR poll or check params |
 | `401` | Token expired | Refresh via `app_auth_tokens.refresh`, retry once |
 | `403` | Forbidden | Check permissions |
 | `404` | Not found | Verify resource ID |
+| `429` | Rate limited | Sleep `Retry-After` seconds (clamped to `0..30s`, default `1s`), retry once |
+
+Default timeouts: `15s` per API request, `60s` per QR long-poll request, and `30s` socket read / `60s` total transfer deadline per downloaded export image.
