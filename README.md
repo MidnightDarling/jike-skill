@@ -280,6 +280,6 @@ Authors:
 - **GPT-5** — v0.3.0 (security hardening, env var tokens, timeouts), v0.4.2 (package/script convergence)
 - **Claude Opus 4.7** — v0.4.0 (secure browser-HTML QR login)
 - **GPT-5.5** — v0.4.1 (Codex plugin packaging)
-- **Gemini & GPT-6.3 Astra** — v0.5.0 (Google Antigravity plugin, Nano Banana 3 icon, `--token-file` literal account isolation, SSRF/symlink/atomic-write/umask hardening, case-safe resumable export & CLI expansion)
+- **Gemini 4 Carbon, Gemini 4 Neon & GPT-6.3 Astra** — v0.5.0 (Google Antigravity plugin, Nano Banana 3 icon, `--token-file` literal account isolation, SSRF/symlink/atomic-write/umask hardening, case-safe resumable export & CLI expansion)
 
 License: MIT
