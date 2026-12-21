@@ -2,6 +2,19 @@
 
 All notable changes to jike-skill will be documented in this file.
 
+## [0.5.2] - 2026-12-21
+
+### Added
+
+- **LLM-friendly `--compact` output mode (`src/jike/compact.py`)**: added
+  `--compact` (accepted before or after any API subcommand, and exported as
+  `jike.compact_response` in the Python SDK) to strip mobile UI chrome,
+  tracking/rollout metadata, and private self-profile PII (`mobilePhoneNumber`,
+  `wechatOpenId`, `wechatUnionId`, `weiboUid`, `birthday`), reducing live feed,
+  search, profile, and notification JSON payloads by ~85–90% while preserving
+  post/comment IDs, content, media URLs, links, counts, repost targets, and
+  `loadMoreKey` pagination cursors.
+
 ## [0.5.1] - 2026-12-21
 
 ### Fixed

@@ -8,6 +8,7 @@ from typing import Any
 import requests
 
 from .client import JikeClient
+from .compact import compact_response
 from .types import (
     SafeArgumentParser,
     add_auth_arguments,
@@ -41,50 +42,77 @@ def _parse_cursor(value: str | None) -> Any:
     return value
 
 
+def _add_compact_flag(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument(
+        "--compact",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Return concise JSON without UI metadata or private profile fields",
+    )
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = SafeArgumentParser(description="Jike API client", require_auth=True)
     add_auth_arguments(parser)
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        default=False,
+        help="Return concise JSON without UI metadata or private profile fields",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("feed", allow_abbrev=False)
     p.add_argument("--limit", type=_positive_int, default=20)
     p.add_argument("--load-more-key", type=_parse_cursor)
+    _add_compact_flag(p)
     p = sub.add_parser("get-post", allow_abbrev=False)
     p.add_argument("--post-id", required=True)
+    _add_compact_flag(p)
     p = sub.add_parser("post", allow_abbrev=False)
     p.add_argument("--content", required=True)
     p.add_argument("--picture-keys", nargs="*", default=[])
     p.add_argument("--topic-ids", nargs="*", default=[])
     p.add_argument("--link-title")
     p.add_argument("--link-url")
+    _add_compact_flag(p)
     p = sub.add_parser("delete-post", allow_abbrev=False)
     p.add_argument("--post-id", required=True)
+    _add_compact_flag(p)
     p = sub.add_parser("comment", allow_abbrev=False)
     p.add_argument("--post-id", required=True)
     p.add_argument("--content", required=True)
     p.add_argument("--target-type", default="ORIGINAL_POST", choices=TARGET_TYPES)
+    _add_compact_flag(p)
     p = sub.add_parser("delete-comment", allow_abbrev=False)
     p.add_argument("--comment-id", required=True)
     p.add_argument("--target-type", default="ORIGINAL_POST", choices=TARGET_TYPES)
+    _add_compact_flag(p)
     p = sub.add_parser("search", allow_abbrev=False)
     p.add_argument("--keyword", required=True)
     p.add_argument("--limit", type=_positive_int, default=20)
     p.add_argument("--load-more-key", type=_parse_cursor)
+    _add_compact_flag(p)
     p = sub.add_parser("profile", allow_abbrev=False)
     p.add_argument("--username", default=None, help="Target username (omit to fetch your own profile)")
+    _add_compact_flag(p)
     p = sub.add_parser("followers", allow_abbrev=False)
     p.add_argument("--username", required=True)
     p.add_argument("--limit", type=_positive_int, default=None)
     p.add_argument("--load-more-key", type=_parse_cursor)
+    _add_compact_flag(p)
     p = sub.add_parser("following", allow_abbrev=False)
     p.add_argument("--username", required=True)
     p.add_argument("--limit", type=_positive_int, default=None)
     p.add_argument("--load-more-key", type=_parse_cursor)
+    _add_compact_flag(p)
     p = sub.add_parser("user-posts", allow_abbrev=False)
     p.add_argument("--username", required=True)
     p.add_argument("--limit", type=_positive_int, default=20)
     p.add_argument("--load-more-key", type=_parse_cursor)
+    _add_compact_flag(p)
     p = sub.add_parser("notifications", allow_abbrev=False)
     p.add_argument("--load-more-key", type=_parse_cursor)
+    _add_compact_flag(p)
     return parser
 
 
@@ -130,6 +158,8 @@ def main(argv: list[str] | None = None) -> None:
     client = JikeClient(tokens, on_tokens_changed=on_changed)
     try:
         result = _DISPATCH[args.command](client, args, parser)
+        if args.compact:
+            result = compact_response(args.command, result)
         json.dump(result, sys.stdout, ensure_ascii=False, indent=2)
         print()
     except (requests.RequestException, OSError, ValueError) as exc:

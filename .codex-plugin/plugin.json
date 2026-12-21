@@ -1,6 +1,6 @@
 {
   "name": "jike",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Jike (即刻) social network client for Codex agents: QR login, feed, posts, comments, search, notifications, and full-history export.",
   "author": {
     "name": "Alice and contributors"

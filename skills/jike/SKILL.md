@@ -58,7 +58,11 @@ In stateless agent tool shells, **prefer `--token-file tokens.json` (or
 
 API subcommands (`jike <subcommand>`, `jike-api`, or `scripts/client.py`) print
 raw UTF-8 JSON responses to `stdout` and structured `{"error": "..."}` JSON to
-`stderr` on API/runtime errors (exit `1`). Exceptions:
+`stderr` on API/runtime errors (exit `1`). **Prefer `--compact`** on read
+commands (`feed`, `get-post`, `search`, `profile`, `followers`, `following`,
+`user-posts`, `notifications`) to drop mobile UI bloat and private self-profile
+PII (~85–90% smaller payloads while preserving all IDs, content, links, media
+URLs, stats, and `loadMoreKey` cursors). Exceptions:
 - `jike auth --out PATH` writes token JSON to `PATH` with empty `stdout`
   (without `--out`, token JSON is printed to `stdout`; auth status and failures
   use plain-text `stderr`).
@@ -70,20 +74,20 @@ raw UTF-8 JSON responses to `stdout` and structured `{"error": "..."}` JSON to
   `--refresh-token` also emits a plain-text warning line to `stderr`.
 
 ```bash
-jike --token-file tokens.json feed --limit 20
-jike --token-file tokens.json get-post --post-id "POST_ID"
-jike --token-file tokens.json search --keyword "AI" --limit 20
+jike --token-file tokens.json feed --limit 20 --compact
+jike --token-file tokens.json get-post --post-id "POST_ID" --compact
+jike --token-file tokens.json search --keyword "AI" --limit 20 --compact
 jike --token-file tokens.json post --content "Hello"
 jike --token-file tokens.json post --content "Link post" --topic-ids T1 T2 --link-url "https://example.com" --link-title "Example"
 jike --token-file tokens.json delete-post --post-id "POST_ID"
 jike --token-file tokens.json comment --post-id "POST_ID" --content "Nice!" --target-type ORIGINAL_POST
 jike --token-file tokens.json delete-comment --comment-id "COMMENT_ID" --target-type ORIGINAL_POST
-jike --token-file tokens.json profile                    # own profile & username
-jike --token-file tokens.json profile --username "USERNAME"
-jike --token-file tokens.json followers --username "USERNAME" --limit 20
-jike --token-file tokens.json following --username "USERNAME" --limit 20
-jike --token-file tokens.json user-posts --username "USERNAME" --limit 20
-jike --token-file tokens.json notifications
+jike --token-file tokens.json profile --compact          # own profile & username (strips private PII)
+jike --token-file tokens.json profile --username "USERNAME" --compact
+jike --token-file tokens.json followers --username "USERNAME" --limit 20 --compact
+jike --token-file tokens.json following --username "USERNAME" --limit 20 --compact
+jike --token-file tokens.json user-posts --username "USERNAME" --limit 20 --compact
+jike --token-file tokens.json notifications --compact
 ```
 
 *(Script equivalents: `python3 <root>/scripts/client.py --token-file tokens.json <subcommand> ...`)*

@@ -3,7 +3,7 @@
 import sys
 
 USAGE = (
-    "Usage: jike [--token-file PATH] <command> [options]\n"
+    "Usage: jike [--token-file PATH] [--compact] <command> [options]\n"
     "\n"
     "Commands:\n"
     "  auth             QR login; print JSON or save 0600 file via --out\n"
@@ -14,7 +14,7 @@ USAGE = (
     "  comment          Comment on a post or repost\n"
     "  delete-comment   Delete a comment\n"
     "  search           Search content\n"
-    "  profile          User profile\n"
+    "  profile          User profile (omit --username for your own)\n"
     "  followers        List a user's followers\n"
     "  following        List accounts a user follows\n"
     "  user-posts       List a user's posts\n"

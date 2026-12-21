@@ -56,7 +56,11 @@ subsequent commands:
 
 API subcommands (`jike <subcommand>`, `jike-api`, or `scripts/client.py`) output
 UTF-8 JSON to `stdout` and `{"error": "..."}` JSON to `stderr` on API/runtime
-failures (exit `1`). Non-API commands and usage errors differ:
+failures (exit `1`). **Prefer `--compact`** (before or after the subcommand,
+e.g. `jike --token-file tokens.json feed --compact`) on read commands to cut
+payload size by ~85–90% and exclude private self-profile PII while keeping all
+IDs, content, media URLs, stats, and `loadMoreKey` cursors. Non-API commands and
+usage errors differ:
 - `jike auth --out PATH` writes token JSON to `PATH` with no `stdout` (omitting
   `--out` prints token JSON to `stdout`; auth progress and auth failures use
   plain-text `stderr`).

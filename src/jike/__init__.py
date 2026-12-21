@@ -6,6 +6,7 @@ Authors: Alice and contributors
 
 from .auth import QRRender, authenticate, refresh_tokens, render_qr
 from .client import JikeClient
+from .compact import compact_response
 from .types import TokenPair
 
 __all__ = [
@@ -13,7 +14,8 @@ __all__ = [
     "QRRender",
     "TokenPair",
     "authenticate",
+    "compact_response",
     "refresh_tokens",
     "render_qr",
 ]
-__version__ = "0.5.1"
+__version__ = "0.5.2"

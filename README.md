@@ -6,7 +6,7 @@ QR login (browser HTML or terminal ASCII), full feed/post/comment/search/relatio
 即刻社交网络客户端 — 给人用，也给 AI Agent（**Google Antigravity** / **Claude Code** / **Codex**）用。
 支持浏览器 HTML 与终端 ASCII 双通道扫码登录、完整时间线/发帖/评论/搜索/关注关系 API，以及一行命令断点续传导出全部即刻历史。
 
-**Current version**: `0.5.1` — see [CHANGELOG.md](CHANGELOG.md) for details.
+**Current version**: `0.5.2` — see [CHANGELOG.md](CHANGELOG.md) for details.
 
 ---
 
@@ -81,8 +81,8 @@ export JIKE_TOKEN_FILE="tokens.json"
 # export JIKE_ACCESS_TOKEN="YOUR_ACCESS_TOKEN"
 # export JIKE_REFRESH_TOKEN="YOUR_REFRESH_TOKEN"
 
-# 3. Browse your feed / 刷关注流
-jike feed
+# 3. Browse your feed (add --compact for concise LLM/terminal output) / 刷关注流
+jike feed --compact
 
 # 4. Search / 搜索
 jike search --keyword "AI"
@@ -137,7 +137,7 @@ feed = client.feed(limit=20)
 
 ## All Commands / 全部命令
 
-API subcommands (`jike <api-subcommand>` / `jike-api`) write UTF-8 JSON to `stdout` and `{"error": "..."}` JSON to `stderr` on API/runtime errors (`exit 1`); `stderr` may also include plain-text warnings (for example when `--access-token` CLI flags are used), `jike auth --out PATH` writes no `stdout` (plain-text `stderr` on auth diagnostics/errors), `jike export -o -` streams Markdown to `stdout`, and CLI usage/argument or `--token-file` load errors write plain-text `argparse` messages to `stderr` (`exit 2`; bare `jike` prints help and exits `1`). Pass `--load-more-key` (string or JSON object like `'{"lastId":"..."}'`) from the previous response's `loadMoreKey` field to paginate (`notifications` nests its cursor at `list.loadMoreKey`). Note: `--username` is the Jike user handle/UUID (run `jike profile` with no arguments to look up your own `user.username`, or inspect `user.username` in feed/search results).
+API subcommands (`jike <api-subcommand>` / `jike-api`) write UTF-8 JSON to `stdout` and `{"error": "..."}` JSON to `stderr` on API/runtime errors (`exit 1`); pass `--compact` (either before or after the subcommand) to strip client UI metadata and private self-profile PII (cutting typical feed/notification payloads by ~85–90% while preserving IDs, content, links, pictures, stats, and `loadMoreKey`). `stderr` may also include plain-text warnings (for example when `--access-token` CLI flags are used), `jike auth --out PATH` writes no `stdout` (plain-text `stderr` on auth diagnostics/errors), `jike export -o -` streams Markdown to `stdout`, and CLI usage/argument or `--token-file` load errors write plain-text `argparse` messages to `stderr` (`exit 2`; bare `jike` prints help and exits `1`). Pass `--load-more-key` (string or JSON object like `'{"lastId":"..."}'`) from the previous response's `loadMoreKey` field to paginate (`notifications` nests its cursor at `list.loadMoreKey`). Note: `--username` is the Jike user handle/UUID (run `jike profile` with no arguments to look up your own `user.username`, or inspect `user.username` in feed/search results).
 
 | Command | What it does | 功能 |
 |---------|-------------|------|
@@ -251,6 +251,7 @@ jike-skill/
     ├── auth.py
     ├── client.py
     ├── client_cli.py
+    ├── compact.py
     ├── export.py
     └── export_utils.py
 ```
@@ -280,6 +281,6 @@ Authors:
 - **GPT-5** — v0.3.0 (security hardening, env var tokens, timeouts), v0.4.2 (package/script convergence)
 - **Claude Opus 4.7** — v0.4.0 (secure browser-HTML QR login)
 - **GPT-5.5** — v0.4.1 (Codex plugin packaging)
-- **Gemini 4 Carbon, Gemini 4 Neon & GPT-6.3 Astra** — v0.5.0 / v0.5.1 (Google Antigravity plugin, Nano Banana 3 icon, `--token-file` literal account isolation, SSRF/symlink/atomic-write/umask hardening, case-safe resumable export, live API alignment & self-profile lookup)
+- **Gemini 4 Carbon, Gemini 4 Neon & GPT-6.3 Astra** — v0.5.0–v0.5.2 (Google Antigravity plugin, Nano Banana 3 icon, `--token-file` literal account isolation, SSRF/symlink/atomic-write/umask hardening, case-safe resumable export, live API alignment, self-profile lookup & `--compact` LLM mode)
 
 License: MIT
