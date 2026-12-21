@@ -610,3 +610,81 @@ def test_image_download_enforces_wall_clock_deadline_on_trickle_socket(tmp_path,
     assert elapsed < 0.6, f"Deadline did not cancel trickle wait promptly: {elapsed:.3f}s"
     assert line == "![img](https://cdn.ruguoapp.com/trickle.png)"
     assert list(imgs_dir.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlink directory test")
+@patch("jike.export_utils.requests.get")
+def test_export_allows_symlinked_output_parent_dir_with_download_images(mock_img_get, tmp_path, monkeypatch):
+    from jike.export import main as export_main
+    from jike.types import TokenPair, save_token_file
+
+    real_cloud = tmp_path / "real_icloud"
+    real_cloud.mkdir()
+    sym_cloud = tmp_path / "cloud"
+    sym_cloud.symlink_to(real_cloud)
+    tf = tmp_path / "tokens.json"
+    save_token_file(tf, TokenPair("a", "r"))
+
+    img_resp = MagicMock()
+    img_resp.__enter__.return_value = img_resp
+    img_resp.__exit__.return_value = None
+    img_resp.status_code = 200
+    img_resp.headers = {"Content-Type": "image/png", "Content-Length": "3"}
+    img_resp.iter_content.return_value = [b"png"]
+    img_resp.raise_for_status.return_value = None
+    mock_img_get.return_value = img_resp
+
+    out_md = sym_cloud / "demo.md"
+    with (
+        patch("jike.export.fetch_user_profile", return_value=({"user": {"username": "demo", "screenName": "Demo"}}, "a", "r")),
+        patch(
+            "jike.export.fetch_all_posts",
+            return_value=([{"id": "1", "createdAt": "2026-01-01T00:00:00Z", "pictures": [{"picUrl": "https://cdn.ruguoapp.com/1.png"}]}], "a", "r"),
+        ),
+    ):
+        export_main(["--token-file", str(tf), "--username", "demo", "-o", str(out_md), "--download-images"])
+
+    assert out_md.is_file()
+    assert "demo_images/" in out_md.read_text(encoding="utf-8")
+    assert any((real_cloud / "demo_images").glob("*.png"))
+
+
+def test_long_uppercase_username_and_nfd_pairs_and_strasse_dir_and_profile_validation(tmp_path, monkeypatch):
+    from jike.export import _same_destination, main as export_main
+    from jike.types import TokenPair, save_token_file
+
+    # 1. Unicode NFD-equivalent pairs stay distinct even on NFD-normalizing filesystems
+    assert safe_filename_stem("\u03ac") != safe_filename_stem("\u1f71")
+
+    # 2. Long uppercase usernames (>75 chars) stay well within 255-byte NAME_MAX including .tmp staging
+    long_upper = "A" * 80
+    long_lower = "a" * 80
+    s_up = safe_filename_stem(long_upper)
+    s_lo = safe_filename_stem(long_lower)
+    assert s_up.casefold() != s_lo.casefold()
+    assert len(f"{s_up}_jike_export.md.json".encode("utf-8")) < 200
+    long_file = tmp_path / ("x" * 245 + ".md")
+    atomic_write(long_file, "ok")
+    assert long_file.read_text(encoding="utf-8") == "ok"
+
+    # 3. Parent directory with 'ß' ('straße'.swapcase() == 'STRASSE') still detects case-insensitive collisions
+    strasse = tmp_path / "straße"
+    strasse.mkdir()
+    is_ci = (tmp_path / "STRAßE").exists()
+    assert _same_destination((strasse / "DAY.json").resolve(), (strasse / "day.json").resolve()) is is_ci
+
+    # 4. Empty path flags and {"success": false} profile payloads are rejected without clobbering archives
+    tf = tmp_path / "tokens.json"
+    save_token_file(tf, TokenPair("a", "r"))
+    for bad_flag in (["-o", ""], ["--checkpoint", ""], ["--download-images", "--images-dir", ""]):
+        with pytest.raises(SystemExit) as exc:
+            export_main(["--token-file", str(tf), "--username", "demo", *bad_flag])
+        assert exc.value.code == 2
+
+    existing = tmp_path / "keep.md"
+    existing.write_text("KEEP ME", encoding="utf-8")
+    with patch("jike.export.fetch_user_profile", return_value=({"success": False, "error": "denied"}, "a", "r")):
+        with pytest.raises(SystemExit) as exc2:
+            export_main(["--token-file", str(tf), "--username", "demo", "-o", str(existing)])
+        assert exc2.value.code == 1
+    assert existing.read_text(encoding="utf-8") == "KEEP ME"

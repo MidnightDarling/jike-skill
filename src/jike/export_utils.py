@@ -10,16 +10,18 @@ import tempfile
 import threading
 import time
 from typing import Iterator, Optional
+from unicodedata import normalize
 from urllib.parse import quote, urljoin, urlparse
 
 import requests
 import urllib3
 
-from .types import IMAGE_HOST_SUFFIXES, atomic_write_text, host_matches, resolve_target_mode
+from .types import IMAGE_HOST_SUFFIXES, atomic_write_text, host_matches, resolve_target_mode, safe_temp_prefix
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_IMAGE_REDIRECTS = 3
 IMAGE_DOWNLOAD_DEADLINE_SEC = 60.0
+MAX_SAFE_STEM_BYTES = 160
 CONTENT_TYPE_EXTENSIONS = {
     "image/jpeg": ".jpg",
     "image/png": ".png",
@@ -47,15 +49,26 @@ def validate_username(username: str) -> str:
 
 
 def safe_filename_stem(username: str) -> str:
-    """Escape characters that would lose their identity on a case-insensitive volume."""
+    """Escape characters that would lose their identity on case-insensitive or NFD volumes."""
     valid = validate_username(username)
     parts: list[str] = []
     for idx, ch in enumerate(valid):
-        if (ch.isalpha() and ch.casefold() == ch) or ch.isdigit() or ch == "_" or (ch == "-" and idx > 0):
+        if (
+            (ch.isalpha() and ch.casefold() == ch and normalize("NFC", ch) == ch)
+            or ch.isdigit()
+            or ch == "_"
+            or (ch == "-" and idx > 0)
+        ):
             parts.append(ch)
         else:
             parts.extend(f"%{byte:02X}" for byte in ch.encode("utf-8"))
-    return "".join(parts)
+    stem = "".join(parts)
+    raw = stem.encode("utf-8")
+    if len(raw) <= MAX_SAFE_STEM_BYTES:
+        return stem
+    digest = hashlib.sha256(valid.encode("utf-8")).hexdigest()[:16]
+    prefix = raw[: MAX_SAFE_STEM_BYTES - 17].decode("utf-8", errors="ignore")
+    return f"{prefix}~{digest}"
 
 
 def json_path_for(output_path: str, username: str) -> Path:
@@ -373,7 +386,7 @@ def _download_image_detailed(
         tmp = tempfile.NamedTemporaryFile(
             mode="wb",
             dir=images_dir,
-            prefix=f".{filepath.name}.",
+            prefix=safe_temp_prefix(filepath.name),
             suffix=".tmp",
             delete=False,
         )
@@ -495,7 +508,12 @@ def export_to_markdown(
 ) -> None:
     dict_posts = [p for p in posts if isinstance(p, dict)]
     sorted_posts = sorted(dict_posts, key=lambda p: str(p.get("createdAt") or ""))
-    output_dir = Path.cwd() if output_path == "-" else Path(output_path).resolve().parent
+    out_file = Path(output_path)
+    output_dir = (
+        Path.cwd()
+        if output_path == "-"
+        else (out_file if out_file.is_absolute() else (Path.cwd() / out_file)).parent
+    )
     info = user_info if isinstance(user_info, dict) else {}
     lines = [
         f"# {md_inline(info.get('screenName', ''))} (@{md_label(info.get('username', ''))}) - Jike Posts Export",

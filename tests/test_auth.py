@@ -829,3 +829,26 @@ class TestAuthMain:
         result = refresh_tokens(token_pair)
         assert result.access_token == new_access_token
         assert result.refresh_token == new_refresh_token
+
+    def test_main_rejects_empty_or_directory_out_before_authenticate(self, tmp_path, capsys):
+        with patch("jike.auth.authenticate") as mock_auth:
+            with pytest.raises(SystemExit) as exc1:
+                main(["--out", ""])
+            assert exc1.value.code == 2
+            with pytest.raises(SystemExit) as exc2:
+                main(["--out", str(tmp_path)])
+            assert exc2.value.code == 2
+            mock_auth.assert_not_called()
+        assert capsys.readouterr().out == ""
+
+    @patch("jike.auth.requests.post")
+    def test_refresh_tokens_ignores_whitespace_or_non_string_payloads(self, mock_post, token_pair):
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.headers = {"x-jike-access-token": "   "}
+        mock_resp.json.return_value = {"access_token": 12345, "refresh_token": "  new-ref  "}
+        mock_post.return_value = mock_resp
+
+        result = refresh_tokens(token_pair)
+        assert result.access_token == token_pair.access_token
+        assert result.refresh_token == "new-ref"

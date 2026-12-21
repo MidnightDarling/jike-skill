@@ -159,6 +159,13 @@ def render_qr(data: str, caption: str = "") -> QRRender:
     return QRRender(html_path=html_path, ascii_printed=ascii_printed)
 
 
+def _clean_token_val(value: object) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
 def _extract_tokens(
     resp: requests.Response,
     fallback: Optional[TokenPair] = None,
@@ -170,16 +177,16 @@ def _extract_tokens(
     except (ValueError, AttributeError):
         pass
     access = (
-        body.get("x-jike-access-token")
-        or body.get("access_token")
-        or resp.headers.get("x-jike-access-token")
-        or (fallback.access_token if fallback else None)
+        _clean_token_val(body.get("x-jike-access-token"))
+        or _clean_token_val(body.get("access_token"))
+        or _clean_token_val(resp.headers.get("x-jike-access-token"))
+        or (_clean_token_val(fallback.access_token) if fallback else None)
     )
     refresh = (
-        body.get("x-jike-refresh-token")
-        or body.get("refresh_token")
-        or resp.headers.get("x-jike-refresh-token")
-        or (fallback.refresh_token if fallback else None)
+        _clean_token_val(body.get("x-jike-refresh-token"))
+        or _clean_token_val(body.get("refresh_token"))
+        or _clean_token_val(resp.headers.get("x-jike-refresh-token"))
+        or (_clean_token_val(fallback.refresh_token) if fallback else None)
     )
     return TokenPair(access_token=access, refresh_token=refresh) if access and refresh else None
 
@@ -285,12 +292,21 @@ def _write_token_file(path: Path, tokens: TokenPair) -> None:
 
 def main(argv: Optional[list[str]] = None) -> None:
     parser = SafeArgumentParser(description="Authenticate with Jike by QR scan")
-    parser.add_argument("--out", help="Write token JSON atomically (0600 on POSIX)")
+    parser.add_argument("--out", default=None, help="Write token JSON atomically (0600 on POSIX)")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    out_target: Optional[Path] = None
+    if args.out is not None:
+        if not args.out:
+            parser.error("--out path must not be empty")
+        out_target = Path(args.out)
+        if out_target.is_symlink():
+            parser.error(f"Refusing to write through symlink: {out_target}")
+        if out_target.exists() and out_target.is_dir():
+            parser.error(f"--out path is a directory: {out_target}")
     try:
         tokens = authenticate()
-        if args.out:
-            _write_token_file(Path(args.out), tokens)
+        if out_target is not None:
+            _write_token_file(out_target, tokens)
             mode_note = " with mode 0600" if os.name == "posix" else ""
             print(f"[+] Tokens written to {args.out}{mode_note}", file=sys.stderr)
             return

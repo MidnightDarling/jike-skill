@@ -24,7 +24,7 @@ Authentication is QR scan only — never ask for or store passwords.
   relative to the plugin root (two levels above `skills/jike/SKILL.md`, i.e.,
   `../../scripts/{auth,client,export}.py` and `../../references/api.md`). For
   plugin installation instructions across Antigravity, Codex, and Claude Code,
-  see `README.md`.
+  see `../../README.md`.
 
 ## 1. Authenticate (Async / Background Required for AI Agents)
 
@@ -64,8 +64,10 @@ raw UTF-8 JSON responses to `stdout` and structured `{"error": "..."}` JSON to
   use plain-text `stderr`).
 - `jike export` writes Markdown to `--output` (or `stdout` when `-o -`) and
   emits `{"error": "..."}` JSON to `stderr` on runtime errors.
-- CLI usage/argument errors (`argparse`) print plain-text diagnostics to
-  `stderr` and exit `2` (`130` on `SIGINT`).
+- CLI usage/argument errors and invalid/unreadable `--token-file` paths print
+  plain-text `argparse` diagnostics to `stderr` and exit `2` (bare `jike` prints
+  help and exits `1`; `130` on `SIGINT`). Passing `--access-token` or
+  `--refresh-token` also emits a plain-text warning line to `stderr`.
 
 ```bash
 jike --token-file tokens.json feed --limit 20
@@ -119,8 +121,11 @@ jike --token-file tokens.json export --username USERNAME \
 
 - **Defaults**: `--output` (`-o`) defaults to `<safe_stem>_jike_export.md` (pass
   `-o -` to stream Markdown to `stdout`); `--images-dir` defaults to
-  `<safe_stem>_images`; `--json-dump` writes `<stem>.json` beside `.md` outputs
-  (or `<filename>.json` for non-Markdown filenames).
+  `<safe_stem>_images` beside `--output` (or in CWD for `-o -`); `--json-dump`
+  writes `<stem>.json` beside `.md`/`.markdown` outputs
+  (`<safe_stem>_jike_export.json` for `-o -`, or `<filename>.json` otherwise).
+  `<safe_stem>` percent-encodes uppercase, non-NFC, and special characters so
+  distinct accounts never collide on case-insensitive disks.
 - **Checkpoints (`--resume`)**: Saves pagination state after each page (retained
   on completion); pass the same `--username`, `--checkpoint PATH`, and output
   flags alongside `--resume` to continue an interrupted export.
@@ -134,4 +139,4 @@ jike --token-file tokens.json export --username USERNAME \
 ## Safety & Reference
 
 - Never commit `tokens.json`, `*.checkpoint.json`, or raw Jike tokens.
-- Endpoint schemas, timeouts, and `401`/`429` retry rules: see `references/api.md`.
+- Endpoint schemas, timeouts, and `401`/`429` retry rules: see `../../references/api.md`.

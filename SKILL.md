@@ -13,9 +13,9 @@ description: >
 # Jike Skill
 
 Canonical skill guide for interacting with Jike (即刻). When packaged as a
-Google Antigravity or Codex plugin, the identical runtime guide lives at
-[skills/jike/SKILL.md](skills/jike/SKILL.md); for human installation across
-Antigravity, Codex, Claude Code, and `pip`, see [README.md](README.md).
+Google Antigravity, Codex, or Claude Code plugin, the packaged skill entrypoint
+lives at [skills/jike/SKILL.md](skills/jike/SKILL.md); for human installation
+across Antigravity, Codex, Claude Code, and `pip`, see [README.md](README.md).
 
 ## Prerequisites & Path Resolution
 
@@ -62,8 +62,11 @@ failures (exit `1`). Non-API commands and usage errors differ:
   plain-text `stderr`).
 - `jike export` writes Markdown to `--output` (or streams Markdown to `stdout`
   with `-o -`, and emits `{"error": "..."}` JSON to `stderr` on runtime errors).
-- Invalid CLI flags or missing required arguments emit plain-text `argparse`
-  usage diagnostics to `stderr` and exit `2` (`130` on `SIGINT`).
+- Invalid CLI flags, missing/unreadable `--token-file` paths, or missing
+  required arguments emit plain-text `argparse` diagnostics to `stderr` and exit
+  `2` (bare `jike` prints help and exits `1`; `130` on `SIGINT`). Note that
+  passing `--access-token`/`--refresh-token` also prints a plain-text warning
+  line to `stderr` before command execution.
 
 | CLI (`jike ...`) | Script (`python3 <dir>/scripts/...`) | Key Flags |
 |---|---|---|
@@ -102,8 +105,12 @@ jike --token-file tokens.json export --username USERNAME \
 ```
 
 - Defaults: `--output` → `<safe_stem>_jike_export.md` (`-o -` writes to
-  `stdout`), `--images-dir` → `<safe_stem>_images`, `--json-dump` →
-  `<stem>.json` (or `<filename>.json` for non-`.md` outputs).
+  `stdout`), `--images-dir` → `<safe_stem>_images` alongside `--output` (or in
+  the working directory when `-o -`), `--json-dump` → `<stem>.json` alongside
+  `.md`/`.markdown` outputs (`<safe_stem>_jike_export.json` for `-o -`, or
+  `<filename>.json` for other names). `<safe_stem>` percent-encodes uppercase,
+  non-NFC, and punctuation characters (preserving lowercase letters, digits,
+  `_`, and non-leading `-`).
 - Resume interrupted runs by passing `--checkpoint PATH --resume` with the same
   `--username` and output flags (checkpoint file is retained on completion).
 - Trusted HTTPS image hosts (`okjike.com`, `ruguoapp.com`, `jellow.site`, plus

@@ -67,8 +67,8 @@ Read https://github.com/MidnightDarling/jike-skill/blob/main/SKILL.md
 ### CLI
 
 ```bash
-# 1. Login — saves owner-only 0600 token JSON (or omit --out to print JSON to stdout)
-# 1. 登录 — 原子写入 0600 权限 token 文件（省略 --out 则输出到 stdout）
+# 1. Login — saves owner-only 0600 token JSON on POSIX (restrict file ACLs on Windows; omit --out for stdout)
+# 1. 登录 — 在 POSIX 上原子写入 0600 权限 token 文件（Windows 请限制文件 ACL；省略 --out 则输出到 stdout）
 # Note for AI agents: run `jike auth` asynchronously in the background and read the QR link from stderr!
 jike auth --out tokens.json
 
@@ -95,7 +95,7 @@ Use one credential source per command. Pass the same path to `auth --out` and `-
 
 ### Python SDK
 
-For an interactive QR login in Python, use `from jike import authenticate` and `tokens = authenticate()`. After a CLI login with `jike auth --out tokens.json`, reuse the file from the same directory. A successful refresh updates that file.
+For an interactive QR login in Python, use `from jike import authenticate` and `tokens = authenticate()`. After a CLI login with `jike auth --out tokens.json`, reuse the file from the same directory; passing an `on_tokens_changed` callback (as shown below) persists refreshed tokens back to that file, while omitting it keeps refreshed tokens in memory.
 
 ```python
 from pathlib import Path
@@ -137,7 +137,7 @@ feed = client.feed(limit=20)
 
 ## All Commands / 全部命令
 
-API subcommands (`jike <api-subcommand>` / `jike-api`) write UTF-8 JSON to `stdout` and `{"error": "..."}` JSON to `stderr` on API/runtime errors (`exit 1`); `jike auth --out PATH` writes no `stdout` (plain-text `stderr` on auth diagnostics/errors), `jike export -o -` streams Markdown to `stdout`, and CLI usage/argument errors write plain-text `argparse` messages to `stderr` (`exit 2`). Pass `--load-more-key` (string or JSON object like `'{"lastId":"..."}'`) from the previous response's `loadMoreKey` field to paginate (`notifications` nests its cursor at `list.loadMoreKey`). Note: `--username` is the user handle/slug (visible in profile URLs or `user.username` in feed/search results), while `--user-id` for `followers`/`following` comes from `user.id` in `jike profile --username ...`.
+API subcommands (`jike <api-subcommand>` / `jike-api`) write UTF-8 JSON to `stdout` and `{"error": "..."}` JSON to `stderr` on API/runtime errors (`exit 1`); `stderr` may also include plain-text warnings (for example when `--access-token` CLI flags are used), `jike auth --out PATH` writes no `stdout` (plain-text `stderr` on auth diagnostics/errors), `jike export -o -` streams Markdown to `stdout`, and CLI usage/argument or `--token-file` load errors write plain-text `argparse` messages to `stderr` (`exit 2`; bare `jike` prints help and exits `1`). Pass `--load-more-key` (string or JSON object like `'{"lastId":"..."}'`) from the previous response's `loadMoreKey` field to paginate (`notifications` nests its cursor at `list.loadMoreKey`). Note: `--username` is the user handle/slug (visible in profile URLs or `user.username` in feed/search results), while `--user-id` for `followers`/`following` comes from `user.id` in `jike profile --username ...`.
 
 | Command | What it does | 功能 |
 |---------|-------------|------|
@@ -179,9 +179,9 @@ jike export --username YOUR_USERNAME \
   --output my_posts.md --json-dump --checkpoint my_posts.checkpoint.json --resume
 ```
 
-Both `jike export` and `scripts/export.py` share the exact same hardened implementation and automatically read `--token-file` / `JIKE_TOKEN_FILE` or `JIKE_ACCESS_TOKEN` + `JIKE_REFRESH_TOKEN`. Defaults: `--output` (`-o`) writes `<safe_stem>_jike_export.md` (or `-o -` for `stdout`), `--images-dir` writes `<safe_stem>_images`, and `--json-dump` writes `<stem>.json` alongside `.md` outputs.
+Both `jike export` and `scripts/export.py` share the exact same hardened implementation and automatically read `--token-file` / `JIKE_TOKEN_FILE` or `JIKE_ACCESS_TOKEN` + `JIKE_REFRESH_TOKEN`. Defaults: `--output` (`-o`) writes `<safe_stem>_jike_export.md` (or `-o -` for `stdout`), `--images-dir` writes `<safe_stem>_images` alongside `--output` (or in CWD for `-o -`), and `--json-dump` writes `<stem>.json` alongside `.md`/`.markdown` outputs (`<safe_stem>_jike_export.json` for `-o -`, or `<filename>.json` otherwise).
 
-Default filenames encode uppercase letters and punctuation so `Day`, `day` and `day.room` remain distinct even on case-insensitive disks. For example, `Day` becomes `%44ay`. If a default name conflicts with an older archive, choose a separate path with `-o`. On POSIX, replacing an export respects both its prior permissions and the current umask.
+Default filenames preserve lowercase NFC letters, digits, `_`, and non-leading `-`, percent-encoding uppercase letters and other characters so `Day` (`%44ay`), `day`, and `day.room` (`day%2Eroom`) remain distinct even on case-insensitive or NFD disks. Conflicting output/checkpoint/token/image paths or default names that alias an older unescaped archive fail upfront (`exit 2`) before touching existing files. On POSIX, replacing an export respects both its prior permissions and the current umask.
 
 Features / 功能:
 - **Single-client pooled pagination** — Reuses one `JikeClient` over a `requests.Session`, deduplicates post IDs, and detects non-advancing cursors before checkpoint writes / 单实例连接池翻页、按 ID 去重并防游标死循环
@@ -206,15 +206,15 @@ No passwords. Jike uses QR-code scan authentication (same as their web client):
 
 ### Token Hygiene
 
-- Prefer `JIKE_ACCESS_TOKEN` and `JIKE_REFRESH_TOKEN` over CLI token flags.
+- Prefer `--token-file` / `JIKE_TOKEN_FILE` or `JIKE_ACCESS_TOKEN` and `JIKE_REFRESH_TOKEN` over `--access-token`/`--refresh-token` CLI flags.
 - Do not commit tokens to dotfiles, notes, screenshots, or exported Markdown.
-- When persisting token JSON to disk, use `jike auth --out PATH`; it stages through an unpredictable temporary file (`0600`), calls `fsync`, rejects symlink targets, and atomically replaces the destination.
+- When persisting token JSON to disk, use `jike auth --out PATH`; it stages through an unpredictable temporary file (`0600` on POSIX), calls `fsync`, rejects symlink targets, and atomically replaces the destination.
 
 ### QR Rendering
 
-When `qrcode[pil]` is installed, the QR is rendered through **two independent channels** — either may fail independently without breaking the other:
+When `qrcode` is installed (`pip install "jike-skill[qr]"`), the QR is rendered through **two independent channels** — either may fail independently without breaking the other:
 
-- **Browser HTML** — A self-contained HTML page (PNG embedded as base64) is written to an unpredictable tempfile path with `0o600` permissions on POSIX, and its `file://` URI is printed to stderr. The file is unlinked automatically in a `finally` block when auth exits.
+- **Browser HTML** — A self-contained HTML page (PNG embedded as base64, using `Pillow>=13.0,<15` on Python 3.11+ or the built-in pure-stdlib PNG encoder on Python 3.10) is written to an unpredictable tempfile path with `0o600` permissions on POSIX, and its `file://` URI is printed to stderr. The file is unlinked automatically in a `finally` block (and on `SIGTERM`) when auth exits.
 - **Terminal ASCII** — The same QR matrix is printed unconditionally to stderr as a terminal fallback.
 
 ---
@@ -280,6 +280,6 @@ Authors:
 - **GPT-5** — v0.3.0 (security hardening, env var tokens, timeouts), v0.4.2 (package/script convergence)
 - **Claude Opus 4.7** — v0.4.0 (secure browser-HTML QR login)
 - **GPT-5.5** — v0.4.1 (Codex plugin packaging)
-- **Gemini** — v0.5.0 (Google Antigravity plugin, Nano Banana 3 icon, SSRF/symlink/atomic-write hardening, pooled export & CLI expansion)
+- **Gemini & GPT-6.3 Astra** — v0.5.0 (Google Antigravity plugin, Nano Banana 3 icon, `--token-file` literal account isolation, SSRF/symlink/atomic-write/umask hardening, case-safe resumable export & CLI expansion)
 
 License: MIT

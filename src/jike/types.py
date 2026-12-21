@@ -91,6 +91,13 @@ def resolve_target_mode(path: Path, explicit_mode: Optional[int] = None) -> Opti
     return mode
 
 
+def safe_temp_prefix(name: str, max_bytes: int = 180) -> str:
+    encoded = name.encode("utf-8")
+    if len(encoded) > max_bytes:
+        name = encoded[:max_bytes].decode("utf-8", errors="ignore")
+    return f".{name}."
+
+
 def atomic_write_text(
     path: PathLike,
     content: str,
@@ -106,7 +113,7 @@ def atomic_write_text(
         mode="w",
         encoding="utf-8",
         dir=parent,
-        prefix=f".{target.name}.",
+        prefix=safe_temp_prefix(target.name),
         suffix=".tmp",
         delete=False,
     )

@@ -4,6 +4,7 @@ import argparse
 import inspect
 from itertools import combinations
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -67,6 +68,17 @@ def fetch_user_posts(
     return data, active.tokens.access_token, active.tokens.refresh_token
 
 
+def _validate_profile_payload(payload: Any) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("invalid profile response: expected JSON object")
+    if payload.get("success") is False:
+        raise ValueError("profile response indicated failure (success=false)")
+    user = payload.get("user", payload)
+    if not isinstance(user, dict):
+        raise ValueError("invalid profile response: 'user' must be a JSON object")
+    return user
+
+
 def _validate_posts_page(payload: Any) -> tuple[list[dict], Cursor]:
     if not isinstance(payload, dict):
         raise ValueError("invalid user_posts response: expected JSON object")
@@ -81,6 +93,8 @@ def _validate_posts_page(payload: Any) -> tuple[list[dict], Cursor]:
 
 
 def _load_checkpoint(path: Path, username: str) -> tuple[list[dict], Cursor]:
+    if path.is_symlink():
+        raise ValueError(f"Refusing to read checkpoint through symlink: {path}")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -137,7 +151,7 @@ def fetch_all_posts(
     else:
         posts, load_more_key = [], None
 
-    seen_ids: set[str] = {str(p["id"]) for p in posts if p.get("id")}
+    seen_ids: set[str] = {str(p["id"]) for p in posts if p.get("id") is not None and p.get("id") != ""}
     seen_cursors: set[str] = set()
     if load_more_key is not None:
         seen_cursors.add(_cursor_fingerprint(load_more_key))
@@ -181,22 +195,88 @@ def fetch_all_posts(
         time.sleep(RATE_LIMIT_DELAY)
 
 
+def _toggle_ascii_case(text: str) -> str:
+    chars: list[str] = []
+    for ch in text:
+        if "a" <= ch <= "z":
+            chars.append(ch.upper())
+        elif "A" <= ch <= "Z":
+            chars.append(ch.lower())
+        else:
+            chars.append(ch)
+    return "".join(chars)
+
+
+def _split_existing_ancestor(path: Path) -> tuple[Path, tuple[str, ...]]:
+    tail: list[str] = []
+    cur = path
+    while not cur.exists() and cur != cur.parent:
+        tail.append(cur.name)
+        cur = cur.parent
+    tail.reverse()
+    return cur, tuple(tail)
+
+
+def _is_case_insensitive_dir(directory: Path) -> bool:
+    try:
+        target_dev = directory.stat().st_dev
+    except OSError:
+        return os.name == "nt" or sys.platform == "darwin"
+
+    try:
+        for entry in directory.iterdir():
+            if entry.is_symlink():
+                continue
+            alt = _toggle_ascii_case(entry.name)
+            if alt != entry.name:
+                alias = entry.with_name(alt)
+                return alias.exists() and not alias.is_symlink() and entry.samefile(alias)
+    except OSError:
+        pass
+
+    cur = directory
+    while cur != cur.parent:
+        try:
+            if cur.stat().st_dev != target_dev:
+                break
+        except OSError:
+            break
+        if not cur.is_symlink():
+            alt = _toggle_ascii_case(cur.name)
+            if alt != cur.name:
+                alias = cur.with_name(alt)
+                return alias.exists() and not alias.is_symlink() and cur.samefile(alias)
+        cur = cur.parent
+    return os.name == "nt" or sys.platform == "darwin"
+
+
 def _same_destination(left: Path, right: Path) -> bool:
     if left == right:
         return True
-    if left.exists() and right.exists():
+    left_exists = left.exists()
+    right_exists = right.exists()
+    if left_exists and right_exists:
         return left.samefile(right)
-    if normalize("NFC", str(left)).casefold() != normalize("NFC", str(right)).casefold():
+    if left_exists != right_exists:
         return False
 
-    # Neither output needs to exist yet. Check an existing directory's spelling
-    # without creating probe files or assuming that all macOS volumes fold case.
-    for parent in left.parents:
-        alternate = parent.name.swapcase()
-        if alternate != parent.name and parent.is_dir():
-            alias = parent.with_name(alternate)
-            return alias.exists() and parent.samefile(alias)
-    return sys.platform == "darwin"
+    anc_left, rel_left = _split_existing_ancestor(left)
+    anc_right, rel_right = _split_existing_ancestor(right)
+    if len(rel_left) != len(rel_right):
+        return False
+    try:
+        if not anc_left.samefile(anc_right):
+            return False
+    except OSError:
+        if anc_left != anc_right:
+            return False
+    if rel_left == rel_right:
+        return True
+    folded_left = [normalize("NFC", part).casefold() for part in rel_left]
+    folded_right = [normalize("NFC", part).casefold() for part in rel_right]
+    if folded_left != folded_right:
+        return False
+    return _is_case_insensitive_dir(anc_left)
 
 
 def _ensure_distinct_paths(named_paths: list[tuple[str, Optional[Path]]]) -> None:
@@ -206,14 +286,14 @@ def _ensure_distinct_paths(named_paths: list[tuple[str, Optional[Path]]]) -> Non
             raise ValueError(f"conflicting file paths: {first} and {second} refer to the same file")
 
 
-def _check_default_archive(path: Optional[Path]) -> None:
+def _check_default_archive(path: Optional[Path], flag: str = "--output") -> None:
     # Older releases left uppercase letters unescaped. A lowercase username
     # must not take over such an archive on a case-insensitive filesystem.
     if path is None or not path.exists():
         return
     name = normalize("NFC", path.name)
     if not any(normalize("NFC", entry.name) == name for entry in path.parent.iterdir()):
-        raise ValueError(f"default name {path} aliases an older archive; choose a distinct --output")
+        raise ValueError(f"default name {path} aliases an older archive; choose a distinct {flag}")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -246,10 +326,21 @@ def main(argv: Optional[list[str]] = None) -> None:
     if args.resume and not args.checkpoint:
         parser.error("--resume requires --checkpoint")
 
+    if args.output is not None and not args.output:
+        parser.error("--output path must not be empty")
+    if args.images_dir is not None and not args.images_dir:
+        parser.error("--images-dir path must not be empty")
+    if args.checkpoint is not None and not args.checkpoint:
+        parser.error("--checkpoint path must not be empty")
+
     tokens, token_file = resolve_cli_tokens(args, parser)
     output_path = args.output or f"{stem}_jike_export.md"
     markdown_file = None if output_path == "-" else Path(output_path)
-    output_dir = Path.cwd() if markdown_file is None else markdown_file.resolve(strict=False).parent
+    output_dir = (
+        Path.cwd()
+        if markdown_file is None
+        else (markdown_file if markdown_file.is_absolute() else (Path.cwd() / markdown_file)).parent
+    )
 
     if args.download_images:
         if args.images_dir:
@@ -268,12 +359,15 @@ def main(argv: Optional[list[str]] = None) -> None:
         if not args.output or output_path == "-":
             _check_default_archive(markdown_file)
             _check_default_archive(json_dump_path)
+        if images_dir is not None and not args.images_dir:
+            _check_default_archive(images_dir, flag="--images-dir")
         _ensure_distinct_paths(
             [
                 ("--token-file", token_file),
                 ("--output", markdown_file),
                 ("--json-dump output", json_dump_path),
                 ("--checkpoint", checkpoint_path),
+                ("--images-dir", images_dir),
             ]
         )
     except (OSError, ValueError) as exc:
@@ -287,7 +381,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             client = JikeClient(tokens, on_tokens_changed=on_changed, session=session)
             print(f"Fetching profile for @{username}...", file=sys.stderr)
             profile_data, _, _ = fetch_user_profile(username, client=client)
-            user_info = profile_data.get("user", profile_data) if isinstance(profile_data, dict) else {}
+            user_info = _validate_profile_payload(profile_data)
             print(f"Fetching all posts for @{username}...", file=sys.stderr)
             posts, _, _ = fetch_all_posts(username, checkpoint_path=checkpoint_path, resume=args.resume, client=client)
         if json_dump_path is not None:

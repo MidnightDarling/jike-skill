@@ -67,18 +67,23 @@ All notable changes to jike-skill will be documented in this file.
 - Unified token extraction across `poll_confirmation`, `refresh_tokens`, and
   `JikeClient._refresh` so refreshed tokens in either headers or JSON bodies are
   honored.
-- Enforced all-or-nothing credential source selection (`--token-file` >
-  paired `--access-token`/`--refresh-token` > `JIKE_TOKEN_FILE` > paired
-  `JIKE_ACCESS_TOKEN`/`JIKE_REFRESH_TOKEN`) so explicit `--token-file` never
-  mixes with ambient env vars or overwrites another account's file; rejected
-  unsupported leading auth flags on `jike auth`.
-- Hardened export integrity: strictly validated paginated `user_posts` payloads
-  and checkpoints before mutating state so malformed pages never overwrite
-  existing archives or mark checkpoints complete; checked output/checkpoint/token
-  paths for collisions before running; preserved `umask` and pre-existing file
-  permissions on atomic writes; used collision-free percent-encoding for default
-  export stems; and resolved relative image links accurately from subdirectory
-  Markdown outputs.
+- Enforced all-or-nothing single-source credential selection (CLI credentials
+  override environment variables, while mixing `--token-file` with
+  `--access-token`/`--refresh-token` or mixing `JIKE_TOKEN_FILE` with
+  `JIKE_ACCESS_TOKEN`/`JIKE_REFRESH_TOKEN` in the same tier is rejected with
+  exit `2`) so explicit `--token-file` never mixes with ambient env vars or
+  overwrites another account's file; preserved literal whitespace in token file
+  paths; rejected empty `--out ""` and unsupported leading auth flags on
+  `jike auth`.
+- Hardened export integrity: strictly validated profile and paginated
+  `user_posts` payloads, cursor types, and checkpoints before mutating state so
+  malformed pages never overwrite existing archives or mark checkpoints
+  complete; checked output, JSON sidecar, checkpoint, image-directory, and token
+  paths (including case-insensitive and hardlink aliases) for collisions before
+  running; intersected `0o666 & ~umask` with existing file modes on POSIX atomic
+  writes (while enforcing `0600` on token files); used bounded case- and
+  NFD-safe percent-encoding for default export stems; and resolved relative
+  image links accurately from subdirectory and symlinked-parent Markdown outputs.
 - Preserved non-`REPOST` `target` quote blocks (`*Quoted from @...*`) and
   multi-paragraph blank lines in Markdown exports.
 - Fixed `json_path_for` to append `.json` on non-Markdown paths (e.g.
