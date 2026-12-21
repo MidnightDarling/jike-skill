@@ -1,36 +1,85 @@
-# jike-skill
+# <img src="assets/app-icon.png" alt="Jike Icon" width="40" align="center"> jike-skill
 
-Jike (即刻) client for humans and AI agents.
-QR login (browser HTML or terminal ASCII), full feed/post/comment/search
-API, and one-command export of your entire Jike history to Markdown.
+Jike (即刻) client for humans and AI agents — **Google Antigravity**, **Claude Code**, **Codex**, and Python CLI/SDK.
+QR login (browser HTML or terminal ASCII), full feed/post/comment/search/relation API, and one-command resumable export of your entire Jike history to Markdown.
 
-即刻社交网络客户端 — 给人用，也给 AI agent 用。
-扫码登录支持浏览器 HTML 与终端 ASCII 双通道；一行命令导出全部即刻历史。
+即刻社交网络客户端 — 给人用，也给 AI Agent（**Google Antigravity** / **Claude Code** / **Codex**）用。
+支持浏览器 HTML 与终端 ASCII 双通道扫码登录、完整时间线/发帖/评论/搜索/关注关系 API，以及一行命令断点续传导出全部即刻历史。
 
-**Current version**: `0.4.1` — see [CHANGELOG.md](CHANGELOG.md) for details.
+**Current version**: `0.5.0` — see [CHANGELOG.md](CHANGELOG.md) for details.
+
+---
 
 ## Install / 安装
 
+### Python CLI & SDK (Python 3.10+)
+
 ```bash
-pip install jike-skill          # core
-pip install jike-skill[qr]      # + browser HTML & terminal ASCII QR rendering
+pip install jike-skill            # core (requires requests>=2.31,<3)
+pip install "jike-skill[qr]"      # + browser HTML & terminal ASCII QR (qrcode>=7.4,<9; Pillow>=13.0 on Python 3.11+)
 ```
 
-The `[qr]` extra pulls in `qrcode[pil]`. Without it, `jike auth` falls
-back to printing the raw `jike://` URL for manual scanning.
+The `[qr]` extra installs `qrcode` (plus `Pillow>=13.0` on Python 3.11+; on Python 3.10 or Pillow-free environments, a built-in pure-stdlib PNG encoder renders the HTML QR image seamlessly). Without `qrcode`, `jike auth` falls back to printing the raw `jike://` deep-link URL for manual scanning. Plugin checkouts that run `python3 scripts/*.py` directly also require `requests` (or `pip install "jike-skill[qr]"` in the active Python environment).
+
+### Google Antigravity Plugin
+
+This repository ships a root `plugin.json` manifest and packaged skill (`skills/jike/SKILL.md`). Install it with `agy`:
+
+```bash
+git clone https://github.com/MidnightDarling/jike-skill.git ~/projects/jike-skill
+agy plugin install ~/projects/jike-skill
+
+# Optional: strict manifest & bundle check
+agy plugin validate ~/projects/jike-skill --strict
+```
+
+Once installed, **Jike (即刻)** is available in Antigravity Customizations / Plugins and activates automatically whenever you mention Jike / 即刻.
+
+### Codex Plugin
+
+Add this repository as a Codex plugin marketplace, restart Codex, then install or enable **Jike** from `/plugins`:
+
+```bash
+codex plugin marketplace add MidnightDarling/jike-skill
+codex plugin marketplace upgrade jike-skill
+```
+
+After restarting Codex, run `/plugins`, select **Jike Skill Codex Plugins**, and confirm **Jike** is installed and enabled.
+
+### Claude Code Plugin
+
+```bash
+# Option A: Plugin marketplace (one-time setup)
+/plugin marketplace add MidnightDarling/jike-skill
+/plugin install jike@jike-skill
+
+# Option B: Manual copy (clone as a skill folder)
+git clone https://github.com/MidnightDarling/jike-skill.git ~/.claude/skills/jike
+
+# Option C: Quick use (no install, just read)
+Read https://github.com/MidnightDarling/jike-skill/blob/main/SKILL.md
+```
+
+---
 
 ## Quick Start / 快速开始
 
 ### CLI
 
 ```bash
-# 1. Login — open the browser HTML QR (or scan the ASCII fallback in the terminal)
-# 1. 登录 — 浏览器打开 HTML 二维码（或扫终端里的 ASCII 备用 QR）
-jike auth
+# 1. Login — saves owner-only 0600 token JSON on POSIX (restrict file ACLs on Windows; omit --out for stdout)
+# 1. 登录 — 在 POSIX 上原子写入 0600 权限 token 文件（Windows 请限制文件 ACL；省略 --out 则输出到 stdout）
+# Note for AI agents: run `jike auth` asynchronously in the background and read the QR link from stderr!
+jike auth --out tokens.json
 
-# 2. Set tokens as env vars (recommended) / 推荐用环境变量传 token
-export JIKE_ACCESS_TOKEN="YOUR_ACCESS_TOKEN"
-export JIKE_REFRESH_TOKEN="YOUR_REFRESH_TOKEN"
+# 2A. Recommended for AI agents & stateless shells: --token-file (or JIKE_TOKEN_FILE)
+#     Zero secrets in LLM context/argv, and rotated 401 tokens auto-persist back to disk!
+jike --token-file tokens.json feed
+export JIKE_TOKEN_FILE="tokens.json"
+
+# 2B. Alternatively, skip 2A and set both variables in your shell.
+# export JIKE_ACCESS_TOKEN="YOUR_ACCESS_TOKEN"
+# export JIKE_REFRESH_TOKEN="YOUR_REFRESH_TOKEN"
 
 # 3. Browse your feed / 刷关注流
 jike feed
@@ -42,194 +91,195 @@ jike search --keyword "AI"
 jike post --content "Hello world"
 ```
 
-### Python
+Use one credential source per command. Pass the same path to `auth --out` and `--token-file` or `JIKE_TOKEN_FILE`, including any spaces in the filename. On shared machines, avoid passing tokens via `--access-token` or `--refresh-token` (including `--access-token=...`), as process arguments can be visible to other local users.
+
+### Python SDK
+
+For an interactive QR login in Python, use `from jike import authenticate` and `tokens = authenticate()`. After a CLI login with `jike auth --out tokens.json`, reuse the file from the same directory; passing an `on_tokens_changed` callback (as shown below) persists refreshed tokens back to that file, while omitting it keeps refreshed tokens in memory.
 
 ```python
-from jike import JikeClient, TokenPair, authenticate
+from pathlib import Path
+import requests
+from jike import JikeClient
+from jike.types import load_token_file, save_token_file
 
-# First time: QR login
-tokens = authenticate()
+token_path = Path("tokens.json")
+tokens = load_token_file(token_path)
 
-# Then use the client
+with requests.Session() as session:
+    client = JikeClient(
+        tokens,
+        on_tokens_changed=lambda updated: save_token_file(token_path, updated),
+        session=session,
+    )
+    feed = client.feed(limit=20)
+    client.create_post(
+        content="Hello with a topic and link",
+        topic_ids=["TOPIC_ID"],
+        link_info={"title": "Example", "linkUrl": "https://example.com"},
+    )
+    results = client.search(keyword="AI")
+    profile = client.profile(username="someone")
+```
+
+If you already have both environment variables, this standalone example keeps refreshed tokens in memory.
+
+```python
+import os
+from jike import JikeClient, TokenPair
+
+tokens = TokenPair(os.environ["JIKE_ACCESS_TOKEN"], os.environ["JIKE_REFRESH_TOKEN"])
 client = JikeClient(tokens)
 feed = client.feed(limit=20)
-client.create_post(content="Hello from Python")
-results = client.search(keyword="AI")
-profile = client.profile(username="someone")
 ```
 
-### Codex Plugin
-
-Codex does not automatically use a public repository just because it contains a
-`SKILL.md`. Add this repository as a plugin marketplace, restart Codex, then
-install or enable the plugin from `/plugins`.
-
-```bash
-# One-time setup: add this public repository as a Codex plugin marketplace
-codex plugin marketplace add MidnightDarling/jike-skill
-```
-
-After restarting Codex:
-
-```text
-/plugins
-```
-
-Choose **Jike Skill Codex Plugins** and confirm that **Jike** is installed and
-enabled. Codex then loads the packaged skill from `skills/jike/SKILL.md`.
-
-### Claude Code Plugin
-
-```bash
-# Option A: Plugin marketplace (one-time setup)
-/plugin marketplace add MidnightDarling/jike-skill
-/plugin install jike@jike-skill
-
-# Option B: Manual copy (clone and place the whole repo as a skill folder)
-git clone https://github.com/MidnightDarling/jike-skill.git ~/.claude/skills/jike
-
-# Option C: Quick use (no install, just read)
-# Send this to any Claude Code session:
-Read https://github.com/MidnightDarling/jike-skill/blob/main/SKILL.md
-```
-
-Codex 需要先把公开仓库加为 plugin marketplace，再在 `/plugins` 里安装或启用；
-Claude Code 则可以用插件一键装、手动复制文件夹到 `~/.claude/skills/`、或直接发
-链接临时用。
+---
 
 ## All Commands / 全部命令
 
+API subcommands (`jike <api-subcommand>` / `jike-api`) write UTF-8 JSON to `stdout` and `{"error": "..."}` JSON to `stderr` on API/runtime errors (`exit 1`); `stderr` may also include plain-text warnings (for example when `--access-token` CLI flags are used), `jike auth --out PATH` writes no `stdout` (plain-text `stderr` on auth diagnostics/errors), `jike export -o -` streams Markdown to `stdout`, and CLI usage/argument or `--token-file` load errors write plain-text `argparse` messages to `stderr` (`exit 2`; bare `jike` prints help and exits `1`). Pass `--load-more-key` (string or JSON object like `'{"lastId":"..."}'`) from the previous response's `loadMoreKey` field to paginate (`notifications` nests its cursor at `list.loadMoreKey`). Note: `--username` is the user handle/slug (visible in profile URLs or `user.username` in feed/search results), while `--user-id` for `followers`/`following` comes from `user.id` in `jike profile --username ...`.
+
 | Command | What it does | 功能 |
 |---------|-------------|------|
-| `jike auth` | QR login, print tokens | 扫码登录 |
-| `jike feed` | Following feed | 关注流 |
-| `jike post` | Create a post | 发帖 |
-| `jike delete-post` | Delete a post | 删帖 |
-| `jike comment` | Comment on a post | 评论 |
-| `jike delete-comment` | Delete a comment | 删评论 |
-| `jike search` | Search content | 搜索 |
-| `jike profile` | User profile | 用户资料 |
-| `jike user-posts` | List a user's posts | 用户帖子列表 |
-| `jike notifications` | Check notifications | 查看通知 |
+| `jike auth` / `jike-auth` | QR login (`--out PATH` writes `0600` JSON on POSIX and suppresses stdout) | 扫码登录 |
+| `jike feed` | Following feed (`--limit`, `--load-more-key`) | 关注流 |
+| `jike get-post` | Fetch a single post by `--post-id` | 查看单条帖子 |
+| `jike post` | Create a post (`--content`, `--picture-keys`, `--topic-ids`, `--link-url`, `--link-title`) | 发帖 |
+| `jike delete-post` | Delete a post (`--post-id`) | 删帖 |
+| `jike comment` | Comment on a post/repost (`--post-id`, `--content`, `--target-type ORIGINAL_POST\|REPOST`) | 评论 |
+| `jike delete-comment` | Delete a comment (`--comment-id`, `--target-type ORIGINAL_POST\|REPOST`) | 删评论 |
+| `jike search` | Search content (`--keyword`, `--limit`, `--load-more-key`) | 搜索 |
+| `jike profile` | User profile (`--username`) | 用户资料 |
+| `jike followers` | List a user's followers (`--user-id`, `--load-more-key`) | 粉丝列表 |
+| `jike following` | List accounts a user follows (`--user-id`, `--load-more-key`) | 关注列表 |
+| `jike user-posts` | List a user's posts (`--username`, `--limit`, `--load-more-key`) | 用户帖子列表 |
+| `jike notifications` | Unread count + list (`--load-more-key`; returns `{"unread": ..., "list": ...}`) | 查看通知 |
+| `jike export` / `jike-export` | Export post history to Markdown (`--username`, `-o`, `--download-images`, `--images-dir`, `--json-dump`, `--checkpoint`, `--resume`) | 导出全部帖子 |
+
+---
 
 ## Export All Posts / 导出全部帖子
 
 ```bash
-# Export to Markdown (with image URLs inline)
-# 导出为 Markdown（图片以 URL 内联）
+# Export to Markdown (with trusted image URLs inline)
+# 导出为 Markdown（受信任图片以 URL 内联）
+jike export --username YOUR_USERNAME
 python3 scripts/export.py --username YOUR_USERNAME
 
 # Export with local images + raw JSON backup
 # 导出并下载图片 + JSON 原始数据备份
-python3 scripts/export.py --username YOUR_USERNAME \
+jike export --username YOUR_USERNAME \
   --output my_posts.md --download-images --json-dump
+
+# Long export with resumable pagination checkpoint
+# 长导出：每页原子写入 checkpoint，中断后可续跑
+jike export --username YOUR_USERNAME \
+  --output my_posts.md --json-dump --checkpoint my_posts.checkpoint.json
+jike export --username YOUR_USERNAME \
+  --output my_posts.md --json-dump --checkpoint my_posts.checkpoint.json --resume
 ```
 
-Both commands use `JIKE_ACCESS_TOKEN` and `JIKE_REFRESH_TOKEN` if flags are omitted.
+Both `jike export` and `scripts/export.py` share the exact same hardened implementation and automatically read `--token-file` / `JIKE_TOKEN_FILE` or `JIKE_ACCESS_TOKEN` + `JIKE_REFRESH_TOKEN`. Defaults: `--output` (`-o`) writes `<safe_stem>_jike_export.md` (or `-o -` for `stdout`), `--images-dir` writes `<safe_stem>_images` alongside `--output` (or in CWD for `-o -`), and `--json-dump` writes `<stem>.json` alongside `.md`/`.markdown` outputs (`<safe_stem>_jike_export.json` for `-o -`, or `<filename>.json` otherwise).
+
+Default filenames preserve lowercase NFC letters, digits, `_`, and non-leading `-`, percent-encoding uppercase letters and other characters so `Day` (`%44ay`), `day`, and `day.room` (`day%2Eroom`) remain distinct even on case-insensitive or NFD disks. Conflicting output/checkpoint/token/image paths or default names that alias an older unescaped archive fail upfront (`exit 2`) before touching existing files. On POSIX, replacing an export respects both its prior permissions and the current umask.
 
 Features / 功能:
-- Paginates through ALL posts automatically / 自动翻页获取全部帖子
-- Includes images (URLs or downloaded) / 包含图片
-- Preserves reposts with original author / 保留转发内容和原作者
-- Chronological order / 按时间排序
-- Topic tags and links / 包含话题标签和链接
+- **Single-client pooled pagination** — Reuses one `JikeClient` over a `requests.Session`, deduplicates post IDs, and detects non-advancing cursors before checkpoint writes / 单实例连接池翻页、按 ID 去重并防游标死循环
+- **SSRF-safe HTTPS image downloads** — Validates every redirect hop against HTTPS `IMAGE_HOST_SUFFIXES` (`okjike.com`, `ruguoapp.com`, `jellow.site`, extensible via comma-separated `JIKE_EXPORT_IMAGE_HOSTS`), enforces default-deny `Content-Type`, `20 MB` size cap, and `60s` transfer deadline, keys image caches by URL SHA-256 hash, and falls back to remote URLs on transient network errors / 逐跳校验 HTTPS 重定向防 SSRF、URL 哈希防串图、网络抖动不丢图
+- **Tracking-pixel protection** — Untrusted third-party image hosts degrade to explicit `[External image](...)` links instead of auto-loading embeds / 第三方不可信图源自动降级为外链，防追踪像素
+- **Complete quote & repost fidelity** — Preserves both `REPOST` and non-`REPOST` `target` quote blocks along with multi-paragraph blank lines / 完整保留转发与引用动态及段落空行
+- **Unicode & dotted usernames** — Supports CJK and dotted usernames cleanly while generating safe default filenames / 原生支持中文及带点号用户名
+
+---
 
 ## How Auth Works / 认证原理
 
 No passwords. Jike uses QR-code scan authentication (same as their web client):
 
-不用密码。即刻用的是 QR 扫码认证（和它的网页版一样）：
+不用密码。即刻采用与网页端一致的 QR 扫码认证：
 
 1. Create a session on Jike's server → get a `uuid`
-2. Encode the uuid into a `jike://` deep-link QR code
+2. Encode the `uuid` into a `jike://` deep-link QR code
 3. User scans QR with Jike app → app confirms the session
 4. Server returns `access_token` + `refresh_token`
 5. `refresh_token` has long validity — save it, skip QR next time
 
-### QR rendering (v0.4.0+)
+### Token Hygiene
 
-When `qrcode[pil]` is installed, the QR is rendered through **two
-independent channels** — either may individually fail without breaking
-the other:
+- Prefer `--token-file` / `JIKE_TOKEN_FILE` or `JIKE_ACCESS_TOKEN` and `JIKE_REFRESH_TOKEN` over `--access-token`/`--refresh-token` CLI flags.
+- Do not commit tokens to dotfiles, notes, screenshots, or exported Markdown.
+- When persisting token JSON to disk, use `jike auth --out PATH`; it stages through an unpredictable temporary file (`0600` on POSIX), calls `fsync`, rejects symlink targets, and atomically replaces the destination.
 
-- **Browser HTML** — a self-contained HTML page (PNG embedded as
-  base64) is written to an unpredictable tempfile path with `0o600`
-  permissions on POSIX, and its `file://` URI is printed to stderr.
-  The file is removed automatically when the auth flow returns.
-- **Terminal ASCII** — the same QR is also printed to stderr for
-  terminals that can render it.
+### QR Rendering
 
-If `qrcode` is not installed, the raw `jike://` URL is printed instead
-so it can be scanned out-of-band.
+When `qrcode` is installed (`pip install "jike-skill[qr]"`), the QR is rendered through **two independent channels** — either may fail independently without breaking the other:
 
-二选一，互不影响：装了 `qrcode` 就同时给浏览器 HTML 与终端 ASCII；
-没装就直接打印 `jike://` 原始链接，手动扫描。
+- **Browser HTML** — A self-contained HTML page (PNG embedded as base64, using `Pillow>=13.0,<15` on Python 3.11+ or the built-in pure-stdlib PNG encoder on Python 3.10) is written to an unpredictable tempfile path with `0o600` permissions on POSIX, and its `file://` URI is printed to stderr. The file is unlinked automatically in a `finally` block (and on `SIGTERM`) when auth exits.
+- **Terminal ASCII** — The same QR matrix is printed unconditionally to stderr as a terminal fallback.
+
+---
 
 ## Architecture / 项目结构
 
-```
+```text
 jike-skill/
-├── SKILL.md                   # Legacy root skill definition
-├── CHANGELOG.md               # Version history
-├── scripts/                   # Standalone scripts (agent runs these)
-│   ├── auth.py                # QR authentication
-│   ├── client.py              # API client CLI
-│   └── export.py              # Full history export to Markdown
-├── references/
-│   └── api.md                 # API endpoint reference (loaded on demand)
-├── .agents/plugins/
-│   └── marketplace.json       # Codex repo marketplace catalog
+├── plugin.json                # Google Antigravity plugin manifest
 ├── .codex-plugin/
 │   └── plugin.json            # Codex plugin manifest
-├── .claude-plugin/            # Plugin marketplace metadata
-│   ├── marketplace.json       # Marketplace catalog
-│   └── plugin.json            # Plugin manifest
+├── .agents/plugins/
+│   └── marketplace.json       # Codex repository marketplace catalog
+├── .claude-plugin/
+│   ├── marketplace.json       # Claude Code marketplace catalog
+│   └── plugin.json            # Claude Code plugin manifest
 ├── assets/
-│   └── app-icon.svg           # Codex plugin icon
+│   └── app-icon.png           # 512x512 RGBA squircle icon (Nano Banana 3)
 ├── skills/
 │   └── jike/
-│       └── SKILL.md           # Codex packaged skill entrypoint
-├── pyproject.toml             # Python packaging (pip installable)
-└── src/jike/                  # Python package (for pip users)
+│       └── SKILL.md           # Packaged skill entrypoint (Antigravity, Codex & Claude)
+├── SKILL.md                   # Root repository skill guide
+├── references/
+│   └── api.md                 # Jike API endpoint reference (loaded on demand)
+├── scripts/                   # Validated thin wrappers around src/jike
+│   ├── auth.py
+│   ├── client.py
+│   └── export.py
+├── pyproject.toml             # Python packaging & tool config
+└── src/jike/                  # Single-source-of-truth Python package
     ├── __init__.py
     ├── __main__.py
     ├── types.py
     ├── auth.py
-    └── client.py
+    ├── client.py
+    ├── client_cli.py
+    ├── export.py
+    └── export_utils.py
 ```
 
-## Design / 设计
+## Development / 开发
 
-- **Dual-mode** — Works as a `pip install` package and as an AI-agent plugin
-- **Frozen dataclasses** — `TokenPair` is immutable; refresh returns new instances
-- **Auto-retry on 401** — Token refresh is transparent to the caller
-- **Progressive disclosure** — SKILL.md is lean; API details in `references/api.md`
-- **Zero config** — No passwords, no API keys, just scan and go
+```bash
+pip install -e ".[dev,qr]"
+ruff check src scripts tests
+bandit -q $(git ls-files 'src/*.py' 'scripts/*.py')
+pip-audit --skip-editable
+agy plugin validate . --strict
+pytest
+```
+
+CI runs the full matrix on Python 3.10 and 3.13, validates plugin manifest version parity, and verifies wheel contents.
 
 ## Acknowledgments / 致谢
 
-This project is a from-scratch rewrite inspired by [joway/jike-skill](https://github.com/joway/jike-skill),
-whose reverse-engineering of Jike's web API endpoints made this work possible.
-The original repository documented the QR authentication flow and API surface
-through HAR capture analysis — we built on that research with a typed Python package,
-proper separation of concerns, and dual-mode distribution (pip + Claude Code skill).
-
-本项目受 [joway/jike-skill](https://github.com/joway/jike-skill) 启发，从零重写。
-原作者通过抓包逆向工程了即刻 Web 端的 API，为本项目提供了关键的接口研究基础。
-在此基础上，我们用类型化 Python 包、关注点分离和双模式分发（pip + Claude Code skill）重新实现了全部功能。
-
-Thanks also to [@imHw](https://github.com/imHw) for opening
-[PR #1](https://github.com/MidnightDarling/jike-skill/pull/1), which
-surfaced the terminal-QR truncation issue that motivated the v0.4.0
-browser-HTML rendering path.
+This project is a from-scratch rewrite inspired by [joway/jike-skill](https://github.com/joway/jike-skill), whose HAR reverse-engineering of Jike's web API endpoints made this work possible. Thanks also to [@imHw](https://github.com/imHw) for [PR #1](https://github.com/MidnightDarling/jike-skill/pull/1), which surfaced the terminal-QR truncation issue that motivated browser-HTML QR rendering.
 
 ---
 
 Authors:
 - **Claude Opus 4.5** — v0.1.0 (initial release), v0.2.0 (export)
 - **Claude Opus 4.6** — v0.2.1 (API migration)
-- **GPT-5** — v0.3.0 (security hardening, env var tokens, timeouts)
+- **GPT-5** — v0.3.0 (security hardening, env var tokens, timeouts), v0.4.2 (package/script convergence)
 - **Claude Opus 4.7** — v0.4.0 (secure browser-HTML QR login)
-- **GPT-5.5** — v0.4.1 (Codex install guidance and SVG app icon)
+- **GPT-5.5** — v0.4.1 (Codex plugin packaging)
+- **Gemini & GPT-6.3 Astra** — v0.5.0 (Google Antigravity plugin, Nano Banana 3 icon, `--token-file` literal account isolation, SSRF/symlink/atomic-write/umask hardening, case-safe resumable export & CLI expansion)
 
 License: MIT

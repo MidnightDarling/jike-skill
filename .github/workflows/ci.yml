@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - "gemini/*"
+      - "codex/*"
+      - "codex-*"
+      - "claude/*"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install package and tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,qr]"
+      - name: Static and manifest checks
+        run: |
+          python -m ruff check src scripts tests
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          import py_compile
+          import re
+          import subprocess
+          import jike
+
+          files = subprocess.check_output(
+              ["git", "ls-files", "src/*.py", "scripts/*.py"],
+              text=True,
+          ).splitlines()
+          for file in files:
+              py_compile.compile(file, doraise=True)
+
+          pyproject = Path("pyproject.toml").read_text(encoding="utf-8")
+          match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, flags=re.MULTILINE)
+          if not match or match.group(1) != jike.__version__:
+              raise SystemExit(f"pyproject.toml version mismatch: {match and match.group(1)} != {jike.__version__}")
+
+          manifests = [
+              "plugin.json",
+              ".codex-plugin/plugin.json",
+              ".claude-plugin/plugin.json",
+              ".claude-plugin/marketplace.json",
+              ".agents/plugins/marketplace.json",
+          ]
+          for mf in manifests:
+              data = json.loads(Path(mf).read_text(encoding="utf-8"))
+              candidates = [
+                  data.get("version"),
+                  (data.get("metadata") or {}).get("version"),
+                  *[p.get("version") for p in data.get("plugins", []) if isinstance(p, dict)],
+              ]
+              for ver in [c for c in candidates if c is not None]:
+                  if ver != jike.__version__:
+                      raise SystemExit(f"Version mismatch in {mf}: {ver} != {jike.__version__}")
+          PY
+      - name: Security checks
+        run: |
+          bandit -q $(git ls-files 'src/*.py' 'scripts/*.py')
+          if [ "${{ matrix.python-version }}" = "3.10" ]; then
+            python -m venv --without-pip /tmp/jike-runtime-310
+            python -m pip --python /tmp/jike-runtime-310/bin/python install -q ".[qr]"
+            python -m pip --python /tmp/jike-runtime-310/bin/python list --format=freeze \
+              | grep -Ev '^(jike-skill|pip|setuptools|wheel)([= ]|$)' > /tmp/jike-runtime-310.txt
+            pip-audit -r /tmp/jike-runtime-310.txt --no-deps
+          else
+            pip-audit --skip-editable
+          fi
+      - name: Tests
+        run: python -m pytest
+      - name: Wheel build, content, and isolated execution check
+        run: |
+          python -m pip wheel . --no-deps -w /tmp/jike-wheel
+          python - <<'PY'
+          from pathlib import Path
+          import os
+          import subprocess
+          import sys
+          import tempfile
+          import zipfile
+
+          wheel = max(Path("/tmp/jike-wheel").glob("jike_skill-*.whl"))
+          required = {
+              "jike/client_cli.py",
+              "jike/export.py",
+              "jike/export_utils.py",
+              "jike_skill/SKILL.md",
+              "jike_skill/plugin.json",
+              "jike_skill/scripts/auth.py",
+              "jike_skill/scripts/client.py",
+              "jike_skill/scripts/export.py",
+              "jike_skill/references/api.md",
+              "jike_skill/skills/jike/SKILL.md",
+              "jike_skill/SECURITY.md",
+              "jike_skill/assets/app-icon.png",
+          }
+          with zipfile.ZipFile(wheel) as archive:
+              names = set(archive.namelist())
+              missing = sorted(required - names)
+              forbidden = sorted(
+                  name
+                  for name in names
+                  if name.split("/")[-1].startswith("._") or "__pycache__" in name or name.endswith(".pyc")
+              )
+              if missing or forbidden:
+                  raise SystemExit(f"wheel missing files: {missing}; forbidden files: {forbidden}")
+              with tempfile.TemporaryDirectory() as unpacked:
+                  archive.extractall(unpacked)
+                  env = {**os.environ, "PYTHONPATH": unpacked}
+                  for script in ("auth.py", "client.py", "export.py"):
+                      subprocess.run(
+                          [sys.executable, f"{unpacked}/jike_skill/scripts/{script}", "--help"],
+                          check=True,
+                          cwd=unpacked,
+                          env=env,
+                      )
+          PY

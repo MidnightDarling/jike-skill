@@ -43,8 +43,8 @@ jike://page.jk/web?url=https%3A%2F%2Fwww.okjike.com%2Faccount%2Fscan%3Fuuid%3D<u
 GET /sessions.wait_for_confirmation?uuid=<uuid>
 ```
 
-- `200` — Success. Body contains `access_token` and `refresh_token`
-- `400` — `SESSION_IN_WRONG_STATUS`, keep polling
+- `200` — Success. Body (or headers) contains `access_token` and `refresh_token`. `authenticate()` then immediately calls `/app_auth_tokens.refresh` once to normalize tokens before returning.
+- `400` — `SESSION_IN_WRONG_STATUS`, keep polling (`1s` interval, `60s` per-poll timeout, `180s` overall deadline; aborts early on `403`/`404`/`410` or 3 consecutive `5xx` errors).
 
 ### Refresh Tokens
 
@@ -54,7 +54,7 @@ Header: x-jike-refresh-token: <refresh_token>
 Body: {}
 ```
 
-Response headers contain refreshed `x-jike-access-token` and `x-jike-refresh-token`.
+Response headers (or JSON body) contain refreshed `x-jike-access-token` and `x-jike-refresh-token`. The client checks JSON body keys (`x-jike-*-token`, then `*_token`) first, then response headers, falling back to the previous token if a field is omitted.
 
 ---
 
@@ -74,6 +74,10 @@ Body: { "limit": 20, "loadMoreKey": "<optional>" }
 POST /1.0/personalUpdate/single
 Body: { "id": "<postId>" }
 ```
+
+Note: this endpoint is only documented here as an observed alternate detail
+lookup. Current package and export code use `/1.0/originalPosts/get` for post
+detail and `/1.0/userPost/listMore` for user history pagination.
 
 ---
 
@@ -97,6 +101,10 @@ Body: {
 }
 ```
 
+`pictureKeys`, `topicIds`, and `linkInfo` are optional. The packaged client
+exposes them through `JikeClient.create_post(...)` and the `jike post`
+`--picture-keys`, `--topic-ids`, `--link-title`, and `--link-url` flags.
+
 ### Delete Post
 
 ```
@@ -113,7 +121,7 @@ Body: { "id": "<postId>" }
 ```
 POST /1.0/comments/add
 Body: {
-  "targetType": "ORIGINAL_POST",
+  "targetType": "ORIGINAL_POST",  // or "REPOST"
   "targetId": "<postId>",
   "content": "Nice post!",
   "syncToPersonalUpdates": false,
@@ -128,7 +136,7 @@ Body: {
 POST /1.0/comments/remove
 Body: {
   "id": "<commentId>",
-  "targetType": "ORIGINAL_POST"
+  "targetType": "ORIGINAL_POST"  // or "REPOST"
 }
 ```
 
@@ -154,9 +162,10 @@ Body: {
 ### List User Posts (Paginated)
 
 ```
-POST /1.0/personalUpdate/single
+POST /1.0/userPost/listMore
 Body: {
   "username": "<username>",
+  "limit": 20,
   "loadMoreKey": { "lastId": "<post_id>" }  // optional, from previous response
 }
 ```
@@ -171,13 +180,12 @@ Response:
 ```
 
 Notes:
-- Returns ~25 posts per page (server-controlled, no `limit` param)
-- `loadMoreKey` is `null` or absent when no more posts exist
-- `loadMoreKey` is an object `{"lastId": "..."}`, not a string
-- `type` is `ORIGINAL_POST` or `REPOST`
-- `target` field is present only for reposts, containing the original post
+- `JikeClient.user_posts()` sends `limit` by default (`20`), and omits `limit` when `limit=None` (used by `jike export` so the server returns its full default page size)
+- `loadMoreKey` is `null`, empty, or absent when no more posts exist
+- `loadMoreKey` is typically an object `{"lastId": "..."}` (accepted by `--load-more-key` as a JSON string across all paginated CLI commands)
+- `type` is commonly `ORIGINAL_POST` or `REPOST`
+- `target` field holds the referenced original post on `REPOST` items as well as quote-style `ORIGINAL_POST` items
 - `pictures` is an array of objects with `picUrl`, `middlePicUrl`, `thumbnailUrl`
-- **Deprecated**: `/1.0/userPost/listMore` — returns 404 as of Feb 2026
 
 ---
 
@@ -227,7 +235,10 @@ Body: { "loadMoreKey": "<optional>" }
 | Status | Meaning | Action |
 |--------|---------|--------|
 | `200` | Success | Process response |
-| `400` | Bad request / polling | Retry or check params |
+| `400` | Bad request / polling | Retry during QR poll or check params |
 | `401` | Token expired | Refresh via `app_auth_tokens.refresh`, retry once |
 | `403` | Forbidden | Check permissions |
 | `404` | Not found | Verify resource ID |
+| `429` | Rate limited | Sleep `Retry-After` seconds (clamped to `0..30s`, default `1s`), retry once |
+
+Default timeouts: `15s` per API request, `60s` per QR long-poll request, and `30s` socket read / `60s` total transfer deadline per downloaded export image.

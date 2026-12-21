@@ -1,0 +1,18 @@
+{
+  "name": "jike",
+  "displayName": "Jike (即刻)",
+  "version": "0.5.0",
+  "description": "Jike (即刻) social network client for humans and AI agents: QR login, following feed, posts, comments, search, notifications, and full-history Markdown export.",
+  "logo": "assets/app-icon.png",
+  "suggestedPrompts": [
+    "Log in to Jike via QR scan and summarize my latest following feed",
+    "Search Jike posts about AI agents and highlight key discussions",
+    "Export a Jike user's full post history to Markdown with JSON backup"
+  ],
+  "author": {
+    "name": "Alice and contributors",
+    "url": "https://github.com/MidnightDarling"
+  },
+  "homepage": "https://github.com/MidnightDarling/jike-skill",
+  "repository": "https://github.com/MidnightDarling/jike-skill"
+}

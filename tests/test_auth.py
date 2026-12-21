@@ -20,7 +20,6 @@ import os
 import stat
 import sys
 import urllib.parse
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -31,7 +30,7 @@ from jike.auth import (
     POLL_TIMEOUT_SEC,
     QRRender,
     _extract_tokens,
-    _write_qr_html,
+    _write_token_file,
     authenticate,
     build_qr_payload,
     create_session,
@@ -40,7 +39,20 @@ from jike.auth import (
     refresh_tokens,
     render_qr,
 )
+from jike.auth import _write_qr_html
 from jike.types import TokenPair
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\nfake"
+
+
+def _mock_qrcode_module(ascii_error=None, image_bytes: bytes = PNG_BYTES):
+    module = MagicMock()
+    qr_instance = MagicMock()
+    qr_instance.make_image.return_value.save.side_effect = lambda buf, format: buf.write(image_bytes)
+    if ascii_error:
+        qr_instance.print_ascii.side_effect = ascii_error
+    module.QRCode.return_value = qr_instance
+    return module
 
 
 # ── create_session ──────────────────────────────────────────
@@ -143,7 +155,7 @@ class TestRenderQr:
             assert result.any_visible is False
 
     def test_returns_render_with_html_and_ascii_when_qrcode_available(self):
-        with patch.dict(sys.modules, {"qrcode": MagicMock()}):
+        with patch.dict(sys.modules, {"qrcode": _mock_qrcode_module()}):
             result = render_qr("test-data", caption="uuid-xyz")
 
         assert isinstance(result, QRRender)
@@ -156,7 +168,7 @@ class TestRenderQr:
             result.html_path.unlink(missing_ok=True)
 
     def test_html_failure_does_not_block_ascii(self):
-        with patch.dict(sys.modules, {"qrcode": MagicMock()}), \
+        with patch.dict(sys.modules, {"qrcode": _mock_qrcode_module()}), \
              patch("jike.auth._write_qr_html", side_effect=OSError("disk full")):
             result = render_qr("test-data", caption="uuid-xyz")
 
@@ -165,13 +177,9 @@ class TestRenderQr:
         assert result.any_visible is True
 
     def test_ascii_failure_does_not_block_html(self):
-        qr_module = MagicMock()
-        # The QRCode instance returned by qrcode.QRCode() is what owns print_ascii
-        qr_instance = MagicMock()
-        qr_instance.print_ascii.side_effect = UnicodeEncodeError(
-            "ascii", "", 0, 1, "bad encoding"
+        qr_module = _mock_qrcode_module(
+            ascii_error=UnicodeEncodeError("ascii", "", 0, 1, "bad encoding")
         )
-        qr_module.QRCode.return_value = qr_instance
 
         with patch.dict(sys.modules, {"qrcode": qr_module}):
             result = render_qr("test-data", caption="uuid-xyz")
@@ -485,6 +493,28 @@ class TestPollConfirmation:
 
         assert result is not None
 
+    @patch("jike.auth.time.sleep")
+    @patch("jike.auth.requests.get")
+    def test_200_without_tokens_returns_none(self, mock_get, mock_sleep):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {}
+        mock_resp.headers = {}
+        mock_get.return_value = mock_resp
+
+        assert poll_confirmation("uuid-123") is None
+        assert mock_get.call_count == 1
+
+    @patch("jike.auth.time.sleep")
+    @patch("jike.auth.requests.get")
+    def test_stops_after_repeated_server_errors(self, mock_get, mock_sleep):
+        mock_resp = MagicMock()
+        mock_resp.status_code = 500
+        mock_get.return_value = mock_resp
+
+        assert poll_confirmation("uuid-123") is None
+        assert mock_get.call_count == 3
+
 
 # ── refresh_tokens ──────────────────────────────────────────
 
@@ -620,6 +650,13 @@ class TestAuthenticate:
         assert exc_info.value.code == 1
         mock_refresh.assert_not_called()
 
+    @patch("jike.auth.create_session", side_effect=requests.ConnectionError("down"))
+    def test_exits_on_session_creation_failure(self, mock_create):
+        with pytest.raises(SystemExit) as exc_info:
+            authenticate()
+
+        assert exc_info.value.code == 1
+
     @patch("jike.auth.refresh_tokens")
     @patch("jike.auth.poll_confirmation")
     @patch("jike.auth.render_qr")
@@ -717,6 +754,22 @@ class TestAuthenticate:
 
         assert not html_file.exists()
 
+    @patch("jike.auth.refresh_tokens", side_effect=requests.ConnectionError("down"))
+    @patch("jike.auth.poll_confirmation")
+    @patch("jike.auth.render_qr")
+    @patch("jike.auth.create_session")
+    def test_exits_when_refresh_fails(
+        self, mock_create, mock_render, mock_poll, mock_refresh, token_pair
+    ):
+        mock_create.return_value = "uuid-abc"
+        mock_render.return_value = QRRender(html_path=None, ascii_printed=True)
+        mock_poll.return_value = token_pair
+
+        with pytest.raises(SystemExit) as exc_info:
+            authenticate()
+
+        assert exc_info.value.code == 1
+
 
 # ── auth main (CLI) ────────────────────────────────────────
 
@@ -729,9 +782,73 @@ class TestAuthMain:
     ):
         mock_auth.return_value = token_pair
 
-        main()
+        main([])
 
         captured = capsys.readouterr()
         output = json.loads(captured.out)
         assert output["access_token"] == token_pair.access_token
         assert output["refresh_token"] == token_pair.refresh_token
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX-only mode bits")
+    def test_write_token_file_tightens_existing_0644_permissions(self, token_pair, tmp_path):
+        target = tmp_path / "nested" / "tokens.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("{}", encoding="utf-8")
+        os.chmod(target, 0o644)
+
+        _write_token_file(target, token_pair)
+
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+        assert json.loads(target.read_text(encoding="utf-8")) == token_pair.to_dict()
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX symlink test")
+    def test_write_token_file_rejects_symlink(self, token_pair, tmp_path):
+        victim = tmp_path / "victim.txt"
+        victim.write_text("keep-me", encoding="utf-8")
+        link = tmp_path / "tokens.json"
+        link.symlink_to(victim)
+
+        with pytest.raises(ValueError, match="symlink"):
+            _write_token_file(link, token_pair)
+
+        assert victim.read_text(encoding="utf-8") == "keep-me"
+
+    @patch("jike.auth.requests.post")
+    def test_refresh_tokens_supports_json_body(
+        self, mock_post, token_pair, new_access_token, new_refresh_token
+    ):
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.headers = {}
+        mock_resp.json.return_value = {
+            "x-jike-access-token": new_access_token,
+            "x-jike-refresh-token": new_refresh_token,
+        }
+        mock_post.return_value = mock_resp
+
+        result = refresh_tokens(token_pair)
+        assert result.access_token == new_access_token
+        assert result.refresh_token == new_refresh_token
+
+    def test_main_rejects_empty_or_directory_out_before_authenticate(self, tmp_path, capsys):
+        with patch("jike.auth.authenticate") as mock_auth:
+            with pytest.raises(SystemExit) as exc1:
+                main(["--out", ""])
+            assert exc1.value.code == 2
+            with pytest.raises(SystemExit) as exc2:
+                main(["--out", str(tmp_path)])
+            assert exc2.value.code == 2
+            mock_auth.assert_not_called()
+        assert capsys.readouterr().out == ""
+
+    @patch("jike.auth.requests.post")
+    def test_refresh_tokens_ignores_whitespace_or_non_string_payloads(self, mock_post, token_pair):
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.headers = {"x-jike-access-token": "   "}
+        mock_resp.json.return_value = {"access_token": 12345, "refresh_token": "  new-ref  "}
+        mock_post.return_value = mock_resp
+
+        result = refresh_tokens(token_pair)
+        assert result.access_token == token_pair.access_token
+        assert result.refresh_token == "new-ref"

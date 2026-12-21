@@ -1,152 +1,124 @@
 ---
 name: jike
 description: >
-  Interact with Jike (即刻) social network — QR login, feed reading, posting,
-  commenting, searching, and user profile lookup. Use when Claude needs to:
-  (1) Log into Jike via QR code scan, (2) Read following/discovery feeds,
-  (3) Create, read, or delete posts, (4) Add or remove comments,
-  (5) Search content or users, (6) Check notifications.
+  Interact with Jike (即刻) social network: QR login, following feed, single-post
+  lookup, posting, commenting, searching, profile/follower/following lookup,
+  notifications, and full-history Markdown export. Use when an agent needs to
+  log into Jike via QR scan, read the following feed, create/read/delete posts,
+  add/remove comments, search posts, inspect profiles/followers/following, check
+  notifications, or export Jike history.
   Triggers on: "jike", "即刻", "刷即刻", "发即刻", "jike feed", "jike post".
 ---
 
 # Jike Skill
 
-## Task
+Canonical skill guide for interacting with Jike (即刻). When packaged as a
+Google Antigravity, Codex, or Claude Code plugin, the packaged skill entrypoint
+lives at [skills/jike/SKILL.md](skills/jike/SKILL.md); for human installation
+across Antigravity, Codex, Claude Code, and `pip`, see [README.md](README.md).
 
-Enable AI agents to interact with the Jike social network: browse feeds, post,
-comment, search, and check notifications. Auth is QR scan (no passwords).
+## Prerequisites & Path Resolution
 
-## Process
+- Requires **Python 3.10+** and `requests` (plus `qrcode` for HTML/ASCII QR
+  rendering, with `Pillow>=13.0` on Python 3.11+ or the built-in stdlib PNG
+  fallback on Python 3.10): `pip install "jike-skill[qr]"`.
+- When running from a repository or `~/.claude/skills/jike` checkout without
+  `jike` on `PATH`, always resolve `scripts/{auth,client,export}.py` relative to
+  the directory containing this `SKILL.md` (not the user's current working
+  directory).
 
-### 0. Install As A Codex Plugin
+## 1. Authenticate (Async / Background Required for AI Agents)
 
-When the user asks how to install or enable this repository for Codex, use the
-Codex plugin marketplace route:
+**IMPORTANT**: `jike auth` / `scripts/auth.py` blocks up to `180s` polling for
+scan confirmation and **deletes its temporary `0600` QR HTML file as soon as the
+process exits** (including on `SIGTERM`). Never call it as a blocking foreground
+tool command that withholds `stderr`:
 
-```bash
-codex plugin marketplace add MidnightDarling/jike-skill
-codex plugin marketplace upgrade jike-skill
-```
+1. Start `jike auth --out tokens.json` (or `python3 <skill_dir>/scripts/auth.py --out tokens.json`)
+   in the **background** (`--out` writes owner-only `0600` JSON on POSIX and
+   prints nothing to `stdout`).
+2. Read `stderr` while the process is alive and share the `file://.../jike_qr_*.html`
+   link (or ASCII QR / raw `jike://` URL) with the user to scan in the Jike app.
+3. Wait for exit `0` (`[+] Ready`).
 
-Then ask the user to fully restart Codex, open `/plugins`, and confirm that
-`Jike` from `jike-skill` is installed and enabled. A successful Codex install
-loads the packaged skill from:
+## 2. Stateless Credential Reuse (`--token-file`)
 
-```text
-~/.codex/plugins/cache/jike-skill/jike/<version>/skills/jike/SKILL.md
-```
+Prefer `--token-file tokens.json` (or `JIKE_TOKEN_FILE=tokens.json`) for all
+subsequent commands:
 
-Do not rely on this root `SKILL.md` alone for Codex plugin discovery. It is
-useful documentation, but Codex loads the installed plugin copy from its
-marketplace cache.
+- Keeps raw tokens out of LLM context and out of `ps` process arguments.
+- Automatically persists rotated tokens back to `tokens.json` whenever an HTTP
+  `401` triggers background token refresh.
+- Interactive human terminals may alternatively set `JIKE_ACCESS_TOKEN` and
+  `JIKE_REFRESH_TOKEN`.
 
-### 1. Authenticate
+## 3. Operations & JSON Contract
 
-Run `scripts/auth.py` — user scans the QR with Jike app:
+API subcommands (`jike <subcommand>`, `jike-api`, or `scripts/client.py`) output
+UTF-8 JSON to `stdout` and `{"error": "..."}` JSON to `stderr` on API/runtime
+failures (exit `1`). Non-API commands and usage errors differ:
+- `jike auth --out PATH` writes token JSON to `PATH` with no `stdout` (omitting
+  `--out` prints token JSON to `stdout`; auth progress and auth failures use
+  plain-text `stderr`).
+- `jike export` writes Markdown to `--output` (or streams Markdown to `stdout`
+  with `-o -`, and emits `{"error": "..."}` JSON to `stderr` on runtime errors).
+- Invalid CLI flags, missing/unreadable `--token-file` paths, or missing
+  required arguments emit plain-text `argparse` diagnostics to `stderr` and exit
+  `2` (bare `jike` prints help and exits `1`; `130` on `SIGINT`). Note that
+  passing `--access-token`/`--refresh-token` also prints a plain-text warning
+  line to `stderr` before command execution.
 
-```bash
-python3 scripts/auth.py
-```
+| CLI (`jike ...`) | Script (`python3 <dir>/scripts/...`) | Key Flags |
+|---|---|---|
+| `jike feed` | `client.py feed` | `--limit`, `--load-more-key` |
+| `jike get-post` | `client.py get-post` | `--post-id` |
+| `jike post` | `client.py post` | `--content`, `--picture-keys`, `--topic-ids`, `--link-url`, `--link-title` |
+| `jike delete-post` | `client.py delete-post` | `--post-id` |
+| `jike comment` | `client.py comment` | `--post-id`, `--content`, `--target-type ORIGINAL_POST\|REPOST` |
+| `jike delete-comment` | `client.py delete-comment` | `--comment-id`, `--target-type ORIGINAL_POST\|REPOST` |
+| `jike search` | `client.py search` | `--keyword`, `--limit`, `--load-more-key` |
+| `jike profile` | `client.py profile` | `--username` |
+| `jike followers` | `client.py followers` | `--user-id`, `--load-more-key` |
+| `jike following` | `client.py following` | `--user-id`, `--load-more-key` |
+| `jike user-posts` | `client.py user-posts` | `--username`, `--limit`, `--load-more-key` |
+| `jike notifications` | `client.py notifications` | `--load-more-key` (returns `{"unread": ..., "list": ...}`) |
+| `jike export` | `export.py` | `--username`, `-o/--output`, `--download-images`, `--images-dir`, `--json-dump`, `--checkpoint`, `--resume` |
 
-QR rendering depends on the optional `qrcode[pil]` extra:
+### IDs, Usernames, and Pagination
 
-- **If `qrcode` is installed**: a temporary HTML page (PNG embedded as
-  base64) is written to a unique tempfile and its `file://` URI is
-  printed — open it in a browser to scan. The same QR is also rendered
-  as ASCII to stderr as a fallback. The HTML file is created with mode
-  `0o600` and **automatically removed** when the auth flow exits.
-- **If `qrcode` is not installed**: the raw `jike://` URL is printed for
-  manual scanning. Install with `pip install jike-skill[qr]`.
+- **`username` vs `user-id`**: `username` is the user handle/slug (found in
+  profile URLs or `user.username` in `feed`/`search` payloads). `followers` and
+  `following` require `--user-id`, found at `user.id` in
+  `jike profile --username USERNAME`.
+- **Pagination**: Pass the previous response's `"loadMoreKey"` (string or JSON
+  object such as `'{"lastId":"..."}'`) verbatim to `--load-more-key`; `null`
+  marks the end. Note that `notifications` returns `{"unread": ..., "list": ...}`
+  and nests its cursor at `list.loadMoreKey` rather than the top level.
+- **Multi-value flags**: `--topic-ids` and `--picture-keys` take space-separated
+  values (`--link-title` requires `--link-url`).
 
-Outputs JSON with `access_token` and `refresh_token` to stdout.
-Save the `refresh_token` for reuse (long validity, avoids re-scanning).
-
-Prefer environment variables for subsequent commands:
-
-```bash
-export JIKE_ACCESS_TOKEN="YOUR_ACCESS_TOKEN"
-export JIKE_REFRESH_TOKEN="YOUR_REFRESH_TOKEN"
-```
-
-### 2. Interact
-
-Run `scripts/client.py` with any command:
-
-```bash
-# Browse feed
-python3 scripts/client.py feed
-
-# Post
-python3 scripts/client.py post --content "Hello"
-
-# Search
-python3 scripts/client.py search --keyword "AI"
-
-# User profile
-python3 scripts/client.py profile --username "someone"
-```
-
-### 3. Token Lifecycle
-
-- All commands auto-refresh on 401 (transparent to caller)
-- If refresh fails, re-run `scripts/auth.py`
-- Only dependency: `requests` (standard, likely already installed)
-
-## Operations
-
-| Command | Description | Key Args |
-|---------|-------------|----------|
-| `feed` | Following feed | `--limit` |
-| `post` | Create post | `--content` |
-| `delete-post` | Remove post | `--post-id` |
-| `comment` | Comment on post | `--post-id`, `--content` |
-| `delete-comment` | Remove comment | `--comment-id` |
-| `search` | Search content | `--keyword`, `--limit` |
-| `profile` | User profile | `--username` |
-| `user-posts` | List user's posts | `--username`, `--limit` |
-| `notifications` | Unread + list | — |
-
-### 3. Export All Posts
-
-Run `scripts/export.py` to export a user's entire post history to Markdown:
+## 4. Full-History Export
 
 ```bash
-python3 scripts/export.py --username USERNAME \
-  --output posts.md --download-images --json-dump
+jike --token-file tokens.json export --username USERNAME \
+  --output posts.md --download-images --json-dump --checkpoint posts.checkpoint.json
 ```
 
-| Flag | Description |
-|------|-------------|
-| `--username` | Jike username to export |
-| `--output` | Output file (default: `<username>_jike_export.md`) |
-| `--download-images` | Download images locally |
-| `--images-dir` | Custom directory for images |
-| `--json-dump` | Also save raw JSON alongside Markdown |
+- Defaults: `--output` → `<safe_stem>_jike_export.md` (`-o -` writes to
+  `stdout`), `--images-dir` → `<safe_stem>_images` alongside `--output` (or in
+  the working directory when `-o -`), `--json-dump` → `<stem>.json` alongside
+  `.md`/`.markdown` outputs (`<safe_stem>_jike_export.json` for `-o -`, or
+  `<filename>.json` for other names). `<safe_stem>` percent-encodes uppercase,
+  non-NFC, and punctuation characters (preserving lowercase letters, digits,
+  `_`, and non-leading `-`).
+- Resume interrupted runs by passing `--checkpoint PATH --resume` with the same
+  `--username` and output flags (checkpoint file is retained on completion).
+- Trusted HTTPS image hosts (`okjike.com`, `ruguoapp.com`, `jellow.site`, plus
+  comma-separated `JIKE_EXPORT_IMAGE_HOSTS`) are checked on every redirect hop;
+  untrusted hosts degrade to `[External image](...)` links.
 
-The export automatically:
-- Paginates through all posts (rate-limited)
-- Preserves images (inline URLs or downloaded)
-- Includes repost/share content with original author
-- Sorts chronologically (oldest first)
-- Includes topic tags and link attachments
+## API Reference & Security
 
-## Bundled Resources
-
-- **scripts/auth.py** — Standalone QR auth, no pip install needed
-- **scripts/client.py** — Standalone API client, no pip install needed
-- **scripts/export.py** — Full post history export to Markdown
-- **references/api.md** — Complete API endpoint reference (read when needed)
-
-## API Reference
-
-For endpoint details, headers, and request/response formats:
-see [references/api.md](references/api.md).
-
-## Security
-
-- No password auth — QR scan only (same as Jike web)
-- All requests require `Origin: https://web.okjike.com` header
-- Tokens auto-refresh; only `refresh_token` needs persistence
-- QR HTML page is written to an unpredictable tempfile path (no symlink
-  TOCTOU window), with `0o600` permissions on POSIX, and is removed
-  before the auth flow returns. Caption text is HTML-escaped.
+- Full endpoint reference, timeouts, and `401`/`429` retry rules:
+  [references/api.md](references/api.md).
+- Never commit `tokens.json`, `*.checkpoint.json`, or Jike credentials.

@@ -2,6 +2,133 @@
 
 All notable changes to jike-skill will be documented in this file.
 
+## [0.5.0] - 2026-12-20
+
+### Added
+
+- **Google Antigravity plugin packaging**: added root `plugin.json` validated
+  with `agy plugin validate . --strict`, enabling native installation via
+  `agy plugin install` alongside Claude Code, Codex, and `pip install`.
+- **Redesigned app icon (`assets/app-icon.png`)**: new high-contrast `512x512`
+  RGBA squircle icon designed with Nano Banana 3, replacing `assets/app-icon.svg`
+  across Antigravity, Codex, and wheel metadata.
+- **Expanded CLI surface & `--token-file`**: exposed `jike get-post`,
+  `jike followers`, and `jike following`, added `--token-file` /
+  `JIKE_TOKEN_FILE` (atomically persisting rotated tokens on HTTP `401` so
+  stateless AI agent shells never pass secrets in LLM context or `ps` argv),
+  and applied automatic JSON object cursor parsing across all `--load-more-key`
+  flags.
+- **Connection pooling**: `JikeClient` now accepts an optional
+  `requests.Session`, used by a single shared `JikeClient` instance throughout
+  `jike export`.
+
+### Security
+
+- **SSRF-safe HTTPS image redirects**: `download_image` enforces HTTPS on
+  standard ports, disables automatic redirects, validates every redirect hop
+  (up to 3 hops) against `IMAGE_HOST_SUFFIXES`, enforces a `60s` total transfer
+  deadline, and suffixes cached filenames with a URL SHA-256 digest.
+- **Markdown injection & malformed payload defenses**: escaped Markdown link,
+  image, code-span, and block-header characters in untrusted post text, bios,
+  and labels; guarded `safe_url` against malformed IPv6 `urlparse` exceptions
+  and embedded credentials; handled `createdAt: null` during chronological sort.
+- **Default-deny image `Content-Type`**: missing or non-image `Content-Type`
+  headers are now rejected, while extensionless Qiniu CDN keys resolve a safe
+  file extension from verified MIME types.
+- **Tracking-pixel protection with zero data loss**: untrusted third-party image
+  hosts are rendered as explicit `[External image](...)` links instead of
+  auto-loading `![img](...)` embeds, while transient network failures on trusted
+  Jike CDNs gracefully fall back to remote URLs instead of dropping images.
+- **Unpredictable atomic writes & symlink guards**: `_write_token_file`,
+  `atomic_write`, and image downloads stage through `NamedTemporaryFile` with
+  `fsync`, reject symlink targets, check intermediate `--images-dir` symlinks,
+  and enforce `0600` even when overwriting pre-existing token files.
+- **Equals-style token flag warning**: CLI warnings now detect
+  `--access-token=...` and `--refresh-token=...` in addition to split arguments.
+- **Dependency, Python 3.10 QR & CI hardening**: added a pure-stdlib PNG QR
+  encoder fallback alongside `Pillow>=13.0,<15; python_version >= '3.11'` so
+  `pip install "jike-skill[qr]"` installs cleanly with zero CVEs across Python
+  3.10–3.13+, set `permissions: contents: read` and `persist-credentials: false`
+  in CI, tracked `main` in `.agents/plugins/marketplace.json`, validated nested
+  manifest versions, and verified wheel-bundled `scripts/*.py` execution.
+
+### Fixed
+
+- Fixed concurrent `401` refresh race in `JikeClient._request` by snapshotting
+  the sent token before dispatch so `_refresh_lock` deduplicates parallel
+  refreshes reliably; guarded `_retry_after` against `NaN`/`Inf`.
+- Preserved both `retry_on_401` and `retry_on_429` budgets across recursive
+  retries in `JikeClient._request`, and converged `jike.export` onto a single
+  `JikeClient` instance and `auth.refresh_tokens`.
+- Fixed wheel-bundled `jike_skill/scripts/*.py` crashing when `src/` is absent
+  by falling back cleanly to the installed `jike` package, and registered a
+  `SIGTERM` handler during QR polling so agent timeouts still unlink temporary
+  QR HTML files.
+- Unified token extraction across `poll_confirmation`, `refresh_tokens`, and
+  `JikeClient._refresh` so refreshed tokens in either headers or JSON bodies are
+  honored.
+- Enforced all-or-nothing single-source credential selection (CLI credentials
+  override environment variables, while mixing `--token-file` with
+  `--access-token`/`--refresh-token` or mixing `JIKE_TOKEN_FILE` with
+  `JIKE_ACCESS_TOKEN`/`JIKE_REFRESH_TOKEN` in the same tier is rejected with
+  exit `2`) so explicit `--token-file` never mixes with ambient env vars or
+  overwrites another account's file; preserved literal whitespace in token file
+  paths; rejected empty `--out ""` and unsupported leading auth flags on
+  `jike auth`.
+- Hardened export integrity: strictly validated profile and paginated
+  `user_posts` payloads, cursor types, and checkpoints before mutating state so
+  malformed pages never overwrite existing archives or mark checkpoints
+  complete; checked output, JSON sidecar, checkpoint, image-directory, and token
+  paths (including case-insensitive and hardlink aliases) for collisions before
+  running; intersected `0o666 & ~umask` with existing file modes on POSIX atomic
+  writes (while enforcing `0600` on token files); used bounded case- and
+  NFD-safe percent-encoding for default export stems; and resolved relative
+  image links accurately from subdirectory and symlinked-parent Markdown outputs.
+- Preserved non-`REPOST` `target` quote blocks (`*Quoted from @...*`) and
+  multi-paragraph blank lines in Markdown exports.
+- Fixed `json_path_for` to append `.json` on non-Markdown paths (e.g.
+  `notes.md.backup -> notes.md.backup.json`, `.posts -> .posts.json`).
+- Added non-advancing pagination cursor detection, non-dict checkpoint
+  validation, `SRC.is_dir()` wrapper guards, and clean `KeyboardInterrupt`
+  (`exit 130`) handling across CLIs.
+
+## [0.4.2] - 2026-05-23
+
+### Security
+
+- Hardened Markdown export against raw HTML/script injection, unsafe link
+  schemes, unsafe image schemes, disallowed image extensions, non-image content
+  types, and oversized image downloads.
+- Restricted local image downloads to known Jike-related host suffixes by
+  default, with `JIKE_EXPORT_IMAGE_HOSTS` for explicit CDN additions.
+- Added username validation for default export paths to block path traversal.
+- Added `jike auth --out PATH` / `scripts/auth.py --out PATH`, writing token
+  JSON with owner-only `0600` permissions.
+- Added PNG magic-byte validation for generated QR images and bounded repeated
+  auth polling server errors.
+- Changed the Codex marketplace entry from `INSTALLED_BY_DEFAULT` on `main` to
+  opt-in installation pinned to `v0.4.2`.
+
+### Fixed
+
+- Added URL encoding for `get_post`, `profile`, and export profile lookups.
+- Added `--target-type` support to the packaged `jike comment` and
+  `jike delete-comment` commands, matching the repository script behaviour.
+- Replaced `scripts/*.py` duplicate implementations with thin wrappers around
+  package entry points, reducing drift between plugin and pip usage.
+- Added `jike export` / `jike-export` package entry points and included scripts,
+  references, skills, and assets in the wheel.
+- Fixed JSON sidecar naming with `Path.with_suffix(".json")` and atomic writes.
+- Updated `references/api.md`, root and packaged skills, README, and plugin
+  manifests to match current endpoints and entry points.
+- Added typed response envelopes for public client methods and one-shot
+  `Retry-After` handling for API `429` responses.
+- Added optional `topicIds` / `linkInfo` support to post creation and
+  `--checkpoint` / `--resume` support for long exports.
+- Added GitHub Actions CI covering ruff, tracked-file compilation, bandit,
+  pip-audit, pytest, wheel build, and wheel content checks.
+- Raised the optional QR Pillow floor to a non-vulnerable `12.2+` release.
+
 ## [0.4.1] - 2026-05-07
 
 ### Added
