@@ -156,6 +156,20 @@ API subcommands (`jike <api-subcommand>` / `jike-api`) write UTF-8 JSON to `stdo
 | `jike notifications` | Unread count + list (`--load-more-key`; returns `{"unread": ..., "list": ...}`) | 查看通知 |
 | `jike export` / `jike-export` | Export post history to Markdown (`--username`, `-o`, `--download-images`, `--images-dir`, `--json-dump`, `--checkpoint`, `--resume`) | 导出全部帖子 |
 
+### Compact Mode & Privacy / 精简模式与隐私保护 (`--compact`)
+
+Add `--compact` (before or after any read subcommand, e.g. `jike --token-file ~/.jike/tokens.json feed --compact` or `jike --compact profile`) for concise, AI-friendly JSON that also strips private self-profile PII returned by Jike (`mobilePhoneNumber`, `wechatOpenId`, `wechatUnionId`, `weiboUid`, `birthday`):
+
+| Command | Typical Raw JSON | `--compact` JSON | Reduction |
+|---|---:|---:|---:|
+| `jike feed` | ~199 KB | **~24 KB** | **-88%** |
+| `jike user-posts` | ~34 KB | **~3.2 KB** | **-91%** |
+| `jike search` | ~40 KB | **~6.0 KB** | **-85%** |
+| `jike profile` (self) | ~28 KB | **~0.4 KB** (PII stripped) | **-98.5%** |
+| `jike notifications` | ~101 KB | **~13.7 KB** | **-86.5%** |
+
+All IDs, content, media URLs, links, counts, repost targets, and pagination cursors (`loadMoreKey` / `list.loadMoreKey`) are preserved intact. See [SECURITY.md](SECURITY.md) for the full threat model and privacy policy.
+
 ---
 
 ## Export All Posts / 导出全部帖子
@@ -204,11 +218,13 @@ No passwords. Jike uses QR-code scan authentication (same as their web client):
 4. Server returns `access_token` + `refresh_token`
 5. `refresh_token` has long validity — save it, skip QR next time
 
-### Token Hygiene
+### Token Hygiene & Security
 
-- Prefer `--token-file` / `JIKE_TOKEN_FILE` or `JIKE_ACCESS_TOKEN` and `JIKE_REFRESH_TOKEN` over `--access-token`/`--refresh-token` CLI flags.
-- Do not commit tokens to dotfiles, notes, screenshots, or exported Markdown.
+- Prefer `--token-file` / `JIKE_TOKEN_FILE` (for example `~/.jike/tokens.json`) or `JIKE_ACCESS_TOKEN` and `JIKE_REFRESH_TOKEN` over `--access-token`/`--refresh-token` CLI flags.
+- Always prefer `--compact` when reading your own `jike profile`, `feed`, or `notifications` inside AI agent sessions so private account identifiers (`mobilePhoneNumber`, WeChat/Weibo IDs, `birthday`) stay out of prompts and logs.
+- Do not commit tokens, checkpoints, or exported private histories to repositories, dotfiles, or screenshots.
 - When persisting token JSON to disk, use `jike auth --out PATH`; it stages through an unpredictable temporary file (`0600` on POSIX), calls `fsync`, rejects symlink targets, and atomically replaces the destination.
+- Full security architecture, SSRF/symlink defenses, and privacy boundaries: see [SECURITY.md](SECURITY.md).
 
 ### QR Rendering
 
