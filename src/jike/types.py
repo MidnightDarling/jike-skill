@@ -5,11 +5,12 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
 from threading import Lock
-from typing import Any, Optional, TypedDict, Union
+from typing import Any, Callable, Optional, TypedDict, Union
 
 import requests
 
@@ -70,6 +71,13 @@ def warn_process_visible_tokens(argv: list[str]) -> None:
         )
 
 
+def use_utf8_stdout() -> None:
+    """Keep the documented UTF-8 output on Windows, where Python writes pipes in the ANSI code page."""
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def current_umask() -> int:
     if os.name != "posix":
         return 0
@@ -112,6 +120,7 @@ def atomic_write_text(
     tmp = tempfile.NamedTemporaryFile(
         mode="w",
         encoding="utf-8",
+        errors="backslashreplace",  # half an emoji becomes \ud83d, which JSON reads back unchanged
         dir=parent,
         prefix=safe_temp_prefix(target.name),
         suffix=".tmp",
@@ -134,6 +143,28 @@ def atomic_write_text(
 def save_token_file(path: PathLike, tokens: TokenPair) -> None:
     payload = json.dumps(tokens.to_dict(), indent=2) + "\n"
     atomic_write_text(Path(path), payload, mode=0o600)
+
+
+def refreshed_token_saver(path: PathLike) -> Callable[[TokenPair], None]:
+    """Callback that stores a refreshed login. A failed save must not fail the request behind it."""
+
+    def save(tokens: TokenPair) -> None:
+        try:
+            save_token_file(path, tokens)
+        except (OSError, ValueError) as exc:
+            print(
+                f"[!] The refreshed login could not be saved to {path} ({exc.__class__.__name__}). "
+                f'Make its folder writable. If later commands are refused, run: jike auth --out "{path}"',
+                file=sys.stderr,
+            )
+
+    return save
+
+
+def token_file_path(raw: str) -> Path:
+    """Paths are literal, except that a leading ``~/`` is the home folder even when it was quoted."""
+    in_home = raw.startswith("~/") or (os.name == "nt" and raw.startswith("~\\"))
+    return Path(raw).expanduser() if in_home else Path(raw)
 
 
 def load_token_file(path: PathLike) -> TokenPair:
@@ -204,7 +235,7 @@ def resolve_cli_tokens(
     if has_cli_file:
         if not cli_file:
             parser.error("--token-file path must not be empty")
-        token_path = Path(cli_file)
+        token_path = token_file_path(cli_file)
         try:
             tokens = load_token_file(token_path)
         except ValueError as exc:
@@ -237,7 +268,7 @@ def resolve_cli_tokens(
         )
 
     if env_file:
-        token_path = Path(env_file)
+        token_path = token_file_path(env_file)
         try:
             tokens = load_token_file(token_path)
         except ValueError as exc:
@@ -264,6 +295,10 @@ def resolve_cli_tokens(
     )
 
 
+# The part of an unknown option that may be shown. Whatever follows the name can be a token.
+_OPTION_NAME = re.compile(r"--[a-z][a-z_-]{0,30}(?![\w-])")
+
+
 class SafeArgumentParser(argparse.ArgumentParser):
     """ArgumentParser with allow_abbrev disabled, atomic auth validation, and redacted errors."""
 
@@ -273,7 +308,11 @@ class SafeArgumentParser(argparse.ArgumentParser):
         super().__init__(*args, **kwargs)
 
     def parse_args(self, args: Any = None, namespace: Any = None) -> argparse.Namespace:
-        ns = super().parse_args(args, namespace)
+        ns, extra = self.parse_known_args(args, namespace)
+        if extra:
+            # Values stay out of the message: a misplaced --access-token would print the token.
+            names = [found[0] for arg in extra if (found := _OPTION_NAME.match(arg))]
+            self.error(f"unrecognized arguments: {' '.join(names) or '(value hidden)'}")
         if self._require_auth:
             resolve_cli_tokens(ns, self)
         return ns

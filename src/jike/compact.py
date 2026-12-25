@@ -29,7 +29,7 @@ def _compact_stats_count(stats: Any) -> Optional[dict[str, Any]]:
             "followers": stats.get("followedCount"),
             "following": stats.get("followingCount"),
             "likes": stats.get("liked"),
-            "posts": stats.get("highlightedPersonalUpdates"),
+            "featuredPosts": stats.get("highlightedPersonalUpdates"),
         }
     )
     return out or None
@@ -89,6 +89,20 @@ def _compact_link(link_info: Any) -> Optional[dict[str, Any]]:
     return _drop_empty({"title": link_info.get("title"), "url": url})
 
 
+def _compact_video(video: Any) -> Optional[dict[str, Any]]:
+    """Posts describe a video by its cover picture and length, without a playable address."""
+    if not isinstance(video, dict) or not video:
+        return None
+    image = video.get("image") if isinstance(video.get("image"), dict) else {}
+    return _drop_empty(
+        {
+            "type": video.get("type") or "VIDEO",
+            "cover": image.get("picUrl") or image.get("thumbnailUrl"),
+            "duration": video.get("duration"),
+        }
+    )
+
+
 def _compact_post_stats(item: dict[str, Any]) -> Optional[dict[str, int]]:
     mapping = {
         "likes": item.get("likeCount"),
@@ -144,6 +158,7 @@ def _compact_item(item: Any, *, depth: int = 0) -> Optional[dict[str, Any]]:
             "topic": _compact_topic(item.get("topic")),
             "content": item.get("content"),
             "pictures": _compact_pictures(item.get("pictures")),
+            "video": _compact_video(item.get("video")),
             "link": _compact_link(item.get("linkInfo")),
             "stats": _compact_post_stats(item),
             "target": target_obj,

@@ -103,6 +103,7 @@ jobs:
               "jike/compact.py",
               "jike/export.py",
               "jike/export_utils.py",
+              "jike/markdown.py",
               "jike_skill/SKILL.md",
               "jike_skill/.antigravity-plugin/plugin.json",
               "jike_skill/scripts/auth.py",

@@ -1,21 +1,21 @@
-"""Markdown, URL, and image download helpers for Jike exports."""
+"""Archive layout, URL trust, and image download helpers for Jike exports."""
 
 from datetime import datetime
 import hashlib
-import html
 import os
 from pathlib import Path
 import sys
 import tempfile
 import threading
 import time
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 from unicodedata import normalize
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 import urllib3
 
+from .markdown import clean, format_timestamp, md_inline, md_label, md_local_path, md_text, md_url
 from .types import IMAGE_HOST_SUFFIXES, atomic_write_text, host_matches, resolve_target_mode, safe_temp_prefix
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
@@ -80,34 +80,6 @@ def json_path_for(output_path: str, username: str) -> Path:
     return path.with_name(path.name + ".json")
 
 
-def clean(value: object) -> str:
-    text = "" if value is None else str(value)
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return "".join(ch if ch in "\n\t" or ord(ch) >= 32 else " " for ch in text)
-
-
-def md_text(value: object) -> str:
-    escaped = html.escape(clean(value), quote=False)
-    for ch in ("\\", "|", "[", "]", "`"):
-        escaped = escaped.replace(ch, "\\" + ch)
-    return escaped
-
-
-def md_inline(value: object) -> str:
-    single_line = " ".join(clean(value).split())
-    escaped = html.escape(single_line, quote=False)
-    for ch in ("\\", "|", "[", "]", "(", ")", "`", "#"):
-        escaped = escaped.replace(ch, "\\" + ch)
-    return escaped
-
-
-def md_label(value: object) -> str:
-    text = html.escape(clean(value).replace("\n", " "), quote=False)
-    for char in "\\[]()`":
-        text = text.replace(char, "\\" + char)
-    return text
-
-
 def safe_url(url: object) -> Optional[str]:
     text = clean(url).strip()
     if not text or "\\" in text or any(ch.isspace() for ch in text):
@@ -122,23 +94,6 @@ def safe_url(url: object) -> Optional[str]:
     if parsed.username is not None or parsed.password is not None:
         return None
     return text
-
-
-def md_url(url: str) -> str:
-    return (
-        url.replace("\\", "%5C")
-        .replace(" ", "%20")
-        .replace("(", "%28")
-        .replace(")", "%29")
-        .replace("<", "%3C")
-        .replace(">", "%3E")
-    )
-
-
-def md_local_path(local_path: str) -> str:
-    if len(local_path) >= 2 and local_path[1] == ":" and local_path[0].isalpha():
-        return local_path[:2] + quote(local_path[2:], safe="/")
-    return quote(local_path, safe="/")
 
 
 def _image_host_suffixes() -> tuple[str, ...]:
@@ -345,10 +300,11 @@ def _download_image_detailed(
     canonical = _canonical_trusted_image_url(url)
     if not canonical:
         return None, False
-    parsed = urlparse(canonical)
-    raw_ext = Path(parsed.path).suffix.lower()
-    if raw_ext and raw_ext not in IMAGE_EXTENSIONS:
-        return None, False
+    # The extension is only a hint: iPhone photos have `.heic` keys that the CDN serves as JPEG.
+    # An unknown one is ignored, and the Content-Type decides what is saved.
+    raw_ext = Path(urlparse(canonical).path).suffix.lower()
+    if raw_ext not in IMAGE_EXTENSIONS:
+        raw_ext = ""
     stem = f"post_{post_index:04d}_{image_key}"
     try:
         ensure_safe_images_dir(images_dir, output_dir)
@@ -416,13 +372,6 @@ def download_image(url: str, images_dir: Path, output_dir: Path, post_index: int
     return result
 
 
-def format_timestamp(iso_str: object) -> str:
-    try:
-        return datetime.fromisoformat(str(iso_str).replace("Z", "+00:00")).strftime("%Y-%m-%d %H:%M:%S")
-    except (ValueError, AttributeError):
-        return md_label(iso_str)
-
-
 def image_line(
     url: str,
     images: bool,
@@ -440,7 +389,8 @@ def image_line(
         local_src, allow_fallback = _download_image_detailed(safe, images_dir, output_dir, index, key)
         if local_src:
             return f"![img]({md_local_path(local_src)})"
-        return f"![img]({md_url(safe)})" if allow_fallback else None
+        if not allow_fallback:
+            return f"[Image not saved]({md_url(safe)})"
     return f"![img]({md_url(safe)})"
 
 
@@ -453,6 +403,18 @@ def _url_hash8(url: str) -> str:
     return hashlib.sha256(url.encode("utf-8")).hexdigest()[:8]
 
 
+def _media_lines(source: dict, kind: str, render: Callable[[str, str], Optional[str]]) -> list[str]:
+    """Pictures first, then the video, of which a post carries only the cover picture."""
+    lines = [render(url, f"{kind}_{i}") for i, url in enumerate(extract_pictures(source), 1)]
+    video = source.get("video")
+    if isinstance(video, dict) and video:
+        image = video.get("image") if isinstance(video.get("image"), dict) else {}
+        cover = safe_url(image.get("picUrl") or image.get("thumbnailUrl") or "")
+        lines.append("*Video*")
+        lines.append(render(cover, f"{kind}_video") if cover else None)
+    return [line for line in lines if line]
+
+
 def post_to_markdown(
     post: dict,
     index: int,
@@ -461,6 +423,10 @@ def post_to_markdown(
     output_dir: Optional[Path] = None,
 ) -> str:
     output_dir = output_dir or Path.cwd()
+
+    def render(url: str, key: str) -> Optional[str]:
+        return image_line(url, download_images, images_dir, output_dir, index, f"{key}_{_url_hash8(url)}")
+
     lines = [f"### {index}. {format_timestamp(post.get('createdAt', ''))}", ""]
     topic = (post.get("topic") or {}).get("content") if isinstance(post.get("topic"), dict) else None
     if topic:
@@ -472,22 +438,17 @@ def post_to_markdown(
         lines += [f"*{prefix} from @{md_label(_repost_author(target))}*", ""]
     if post.get("content"):
         lines += [md_text(post.get("content")), ""]
-    for i, url in enumerate(extract_pictures(post), 1):
-        line = image_line(url, download_images, images_dir, output_dir, index, f"orig_{i}_{_url_hash8(url)}")
-        if line:
-            lines.append(line)
+    lines += _media_lines(post, "orig", render)
     link = extract_link(post)
     if link:
         lines += ["", f"[{md_label(link['title'])}]({md_url(link['url'])})"]
     if target:
         lines += ["", f"> **@{md_label(_repost_author(target))}**:"]
-        target_content = clean(target.get("content"))
+        # After "> " a tab is only two columns wide, which would let an indented `~~~` open a code block.
+        target_content = clean(target.get("content")).expandtabs(4)
         if target_content:
             lines += ["> " + md_text(line) if line else ">" for line in target_content.split("\n")]
-        for i, url in enumerate(extract_pictures(target), 1):
-            line = image_line(url, download_images, images_dir, output_dir, index, f"repost_{i}_{_url_hash8(url)}")
-            if line:
-                lines.append("> " + line)
+        lines += ["> " + line for line in _media_lines(target, "repost", render)]
         r_link = extract_link(target)
         if r_link:
             lines.append(f"> [{md_label(r_link['title'])}]({md_url(r_link['url'])})")

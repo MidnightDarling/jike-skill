@@ -96,14 +96,20 @@ POST /1.0/originalPosts/create
 Body: {
   "content": "Hello world",
   "pictureKeys": [],
-  "topicIds": [],
+  "submitToTopic": "<topicId>",
+  "syncToPersonalUpdate": true,
   "linkInfo": {}
 }
 ```
 
-`pictureKeys`, `topicIds`, and `linkInfo` are optional. The packaged client
-exposes them through `JikeClient.create_post(...)` and the `jike post`
-`--picture-keys`, `--topic-ids`, `--link-title`, and `--link-url` flags.
+`pictureKeys`, `submitToTopic`, `syncToPersonalUpdate`, and `linkInfo` are
+optional. `JikeClient.create_post(...)` and `jike post` take pictures, a topic,
+and a link (`--picture-keys`, `--topic-id`, `--link-title`, `--link-url`), and
+send `"syncToPersonalUpdate": true` with every topic post.
+
+`submitToTopic` takes one topic (圈子) id, which is the `id` of a
+`"type": "TOPIC"` search result. According to public clients that tested it,
+`topicIds` and `topics` are answered with `400`, and `topicId` is ignored.
 
 ### Delete Post
 
@@ -185,7 +191,9 @@ Notes:
 - `loadMoreKey` is typically an object `{"lastId": "..."}` (accepted by `--load-more-key` as a JSON string across all paginated CLI commands)
 - `type` is commonly `ORIGINAL_POST` or `REPOST`
 - `target` field holds the referenced original post on `REPOST` items as well as quote-style `ORIGINAL_POST` items
-- `pictures` is an array of objects with `picUrl`, `middlePicUrl`, `thumbnailUrl`
+- `pictures` is an array of objects with `picUrl`, `middlePicUrl`, `thumbnailUrl`. Photos taken on an iPhone have a `.heic` path that the CDN serves as JPEG
+- `video` is present on video posts, with a cover in `image.picUrl` and a `duration`, but no playable address
+- `createdAt` is UTC (`2026-01-01T00:00:00.000Z`)
 
 ---
 
@@ -237,7 +245,7 @@ Body: { "loadMoreKey": "<optional>" }
 |--------|---------|--------|
 | `200` | Success | Process response |
 | `400` | Bad request / polling | Retry during QR poll or check params |
-| `401` | Token expired | Refresh via `app_auth_tokens.refresh`, retry once |
+| `401` | Token expired | Refresh via `app_auth_tokens.refresh`, retry once; if the refresh is refused too, log in again with `jike auth --out ~/.jike/tokens.json` |
 | `403` | Forbidden | Check permissions |
 | `404` | Not found | Verify resource ID |
 | `429` | Rate limited | Sleep `Retry-After` seconds (clamped to `0..30s`, default `1s`), retry once |

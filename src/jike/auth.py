@@ -26,6 +26,7 @@ from .types import (
     SafeArgumentParser,
     TokenPair,
     save_token_file,
+    token_file_path,
 )
 
 POLL_INTERVAL_SEC, POLL_TIMEOUT_SEC, POLL_REQUEST_TIMEOUT_SEC, SERVER_ERROR_LIMIT = 1, 180, 60, 3
@@ -290,6 +291,13 @@ def _write_token_file(path: Path, tokens: TokenPair) -> None:
     save_token_file(path, tokens)
 
 
+def _check_login_folder(folder: Path) -> None:
+    """Fail before the scan, not after it, when the login could not be kept."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryFile(dir=folder):
+        pass
+
+
 def main(argv: Optional[list[str]] = None) -> None:
     parser = SafeArgumentParser(description="Authenticate with Jike by QR scan")
     parser.add_argument("--out", default=None, help="Write token JSON atomically (0600 on POSIX)")
@@ -298,17 +306,21 @@ def main(argv: Optional[list[str]] = None) -> None:
     if args.out is not None:
         if not args.out:
             parser.error("--out path must not be empty")
-        out_target = Path(args.out)
+        out_target = token_file_path(args.out)
         if out_target.is_symlink():
             parser.error(f"Refusing to write through symlink: {out_target}")
         if out_target.exists() and out_target.is_dir():
             parser.error(f"--out path is a directory: {out_target}")
+        try:
+            _check_login_folder(out_target.parent)
+        except OSError as exc:
+            parser.error(f"Cannot save a login in {out_target.parent}: {exc.__class__.__name__}")
     try:
         tokens = authenticate()
         if out_target is not None:
             _write_token_file(out_target, tokens)
             mode_note = " with mode 0600" if os.name == "posix" else ""
-            print(f"[+] Tokens written to {args.out}{mode_note}", file=sys.stderr)
+            print(f"[+] Tokens written to {out_target}{mode_note}", file=sys.stderr)
             return
     except KeyboardInterrupt:
         print("\n[!] Authentication interrupted", file=sys.stderr)

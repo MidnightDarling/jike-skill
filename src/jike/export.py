@@ -28,8 +28,9 @@ from .types import (
     TokenPair,
     add_auth_arguments,
     format_cli_error,
+    refreshed_token_saver,
     resolve_cli_tokens,
-    save_token_file,
+    use_utf8_stdout,
     warn_process_visible_tokens,
 )
 
@@ -112,6 +113,24 @@ def _load_checkpoint(path: Path, username: str) -> tuple[list[dict], Cursor]:
     return list(data["posts"]), _normalize_cursor(data["loadMoreKey"])
 
 
+def _resume(path: Path, username: str) -> tuple[list[dict], Cursor, bool]:
+    """Saved posts, the cursor to go on from, and whether that export was already finished."""
+    posts, load_more_key = _load_checkpoint(path, username)
+    finished = bool(posts) and load_more_key is None
+    if finished:
+        print(
+            "[!] Checkpoint is already complete: reusing its saved posts, newer ones are not fetched. "
+            "Run without --resume for a fresh export.",
+            file=sys.stderr,
+        )
+    elif posts:
+        print(
+            f"[*] Resuming after {len(posts)} saved posts; posts published since then are not fetched.",
+            file=sys.stderr,
+        )
+    return posts, load_more_key, finished
+
+
 def _save_checkpoint(path: Path, username: str, posts: list[dict], load_more_key: Cursor) -> None:
     payload = {"username": username, "posts": posts, "loadMoreKey": load_more_key}
     atomic_write(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
@@ -143,8 +162,8 @@ def fetch_all_posts(
     if resume:
         if checkpoint_path is None:
             raise ValueError("--resume requires --checkpoint")
-        posts, load_more_key = _load_checkpoint(checkpoint_path, username)
-        if load_more_key is None:
+        posts, load_more_key, finished = _resume(checkpoint_path, username)
+        if finished:
             out_at = client.tokens.access_token if client is not None else at
             out_rt = client.tokens.refresh_token if client is not None else rt
             return posts, out_at, out_rt
@@ -186,13 +205,32 @@ def fetch_all_posts(
 
         print(f" got {len(batch)} posts (total: {len(posts)})", file=sys.stderr)
         load_more_key = next_key
-        if checkpoint_path:
+        if checkpoint_path and batch:  # an empty answer may be a hiccup: keep the position to ask again
             _save_checkpoint(checkpoint_path, username, posts, load_more_key)
         if load_more_key is None:
             out_at = client.tokens.access_token if client is not None else at
             out_rt = client.tokens.refresh_token if client is not None else rt
             return posts, out_at, out_rt
         time.sleep(RATE_LIMIT_DELAY)
+
+
+def _write_archive(
+    posts: list[dict],
+    user_info: dict,
+    output_path: str,
+    json_dump_path: Optional[Path],
+    download_images: bool,
+    images_dir: Optional[Path],
+) -> None:
+    """Write the JSON dump, then the Markdown. An export without posts never replaces an earlier one."""
+    targets = [json_dump_path, None if output_path == "-" else Path(output_path)]
+    earlier = [str(path) for path in targets if path is not None and path.exists()]
+    if earlier and not posts:
+        raise ValueError(f"no posts returned; left the existing archive unchanged: {', '.join(earlier)}")
+    if json_dump_path is not None:
+        atomic_write(json_dump_path, json.dumps(posts, ensure_ascii=False, indent=2) + "\n")
+        print(f"Raw JSON saved to: {json_dump_path}", file=sys.stderr)
+    export_to_markdown(posts, user_info, output_path, download_images, images_dir)
 
 
 def _toggle_ascii_case(text: str) -> str:
@@ -314,6 +352,7 @@ def _warn_process_visible_tokens(argv: list[str]) -> None:
 
 
 def main(argv: Optional[list[str]] = None) -> None:
+    use_utf8_stdout()
     argv = list(sys.argv[1:] if argv is None else argv)
     warn_process_visible_tokens(argv)
     parser = _build_parser()
@@ -373,7 +412,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
-    on_changed = (lambda updated: save_token_file(token_file, updated)) if token_file is not None else None
+    on_changed = refreshed_token_saver(token_file) if token_file is not None else None
     try:
         if images_dir is not None:
             ensure_safe_images_dir(images_dir, output_dir)
@@ -384,10 +423,7 @@ def main(argv: Optional[list[str]] = None) -> None:
             user_info = _validate_profile_payload(profile_data)
             print(f"Fetching all posts for @{username}...", file=sys.stderr)
             posts, _, _ = fetch_all_posts(username, checkpoint_path=checkpoint_path, resume=args.resume, client=client)
-        if json_dump_path is not None:
-            atomic_write(json_dump_path, json.dumps(posts, ensure_ascii=False, indent=2) + "\n")
-            print(f"Raw JSON saved to: {json_dump_path}", file=sys.stderr)
-        export_to_markdown(posts, user_info, output_path, args.download_images, images_dir)
+        _write_archive(posts, user_info, output_path, json_dump_path, args.download_images, images_dir)
     except (requests.RequestException, OSError, ValueError) as exc:
         print(json.dumps({"error": format_cli_error(exc)}), file=sys.stderr)
         sys.exit(1)

@@ -2,6 +2,53 @@
 
 All notable changes to jike-skill will be documented in this file.
 
+## [Unreleased]
+
+### Security
+
+- The skill files and README no longer tell agents to look up the user's own
+  username with a raw `jike profile`, which printed the phone number, linked
+  accounts, and birthday into the conversation. They use `--compact`.
+- The documented login path is `~/.jike/tokens.json` instead of a bare
+  `tokens.json` in the working folder. A quoted `~/` in a login path is now
+  expanded, so it can no longer create a `~` folder inside a project.
+- `profile` with an empty username is an error. It used to return the logged-in
+  user's own private profile.
+- Unknown or misplaced options are reported by name only. `jike feed
+  --access-token ...` used to print the token in the error message.
+
+### Fixed
+
+- Pictures no longer disappear from `--download-images` exports. iPhone photos
+  (`.heic` addresses that the CDN serves as JPEG) are saved by their
+  `Content-Type`, and pictures that cannot be saved keep a link.
+- A post's text can no longer change how the entries after it render. A line
+  starting with `~~~` turned the rest of an archive into a code block; `$$` and
+  `%%` did the same in the VS Code and Obsidian previews.
+- An export that finds no posts no longer replaces an existing archive, and an
+  empty answer never overwrites a checkpoint.
+- `--resume` says that posts newer than the checkpoint are not fetched, and a
+  checkpoint without posts is no longer treated as finished.
+- Post times in exports are local time with their UTC offset instead of
+  unlabelled UTC.
+- Video posts show a marker and their cover in exports, and `--compact` keeps
+  the cover and duration.
+- Posting into a topic sends `submitToTopic`, and `syncToPersonalUpdate` so that
+  the post is on your own timeline too. Other open-source clients report that
+  Jike refuses the previous `topicIds` field.
+- Output is UTF-8 on Windows pipes. A published post could be reported as a
+  failure when its text did not fit the system code page.
+- Half an emoji in a post no longer blocks the whole export or cuts off output.
+- A refreshed login that cannot be saved no longer fails the command, and
+  `jike auth --out` checks that it can save the login before asking for a scan.
+
+### Changed
+
+- `jike post --topic-ids` and `create_post(topic_ids=...)` are now `--topic-id`
+  and `topic_id`, because `submitToTopic` takes a single topic.
+- `--compact` reports `stats.featuredPosts` instead of `stats.posts`; the number
+  was always the count of featured (精选) posts.
+
 ## [0.5.2] - 2026-12-21
 
 ### Added
