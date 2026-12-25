@@ -13,8 +13,9 @@ from .types import (
     SafeArgumentParser,
     add_auth_arguments,
     format_cli_error,
+    refreshed_token_saver,
     resolve_cli_tokens,
-    save_token_file,
+    use_utf8_stdout,
     warn_process_visible_tokens,
 )
 
@@ -71,7 +72,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("post", allow_abbrev=False)
     p.add_argument("--content", required=True)
     p.add_argument("--picture-keys", nargs="*", default=[])
-    p.add_argument("--topic-ids", nargs="*", default=[])
+    p.add_argument(
+        "--topic-id",
+        help="Post into this topic (圈子) and on your own timeline; search results of type TOPIC carry the id",
+    )
     p.add_argument("--link-title")
     p.add_argument("--link-url")
     _add_compact_flag(p)
@@ -93,7 +97,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--load-more-key", type=_parse_cursor)
     _add_compact_flag(p)
     p = sub.add_parser("profile", allow_abbrev=False)
-    p.add_argument("--username", default=None, help="Target username (omit to fetch your own profile)")
+    p.add_argument("--username", default=None, help="Target username (omit for your own profile, and add --compact)")
     _add_compact_flag(p)
     p = sub.add_parser("followers", allow_abbrev=False)
     p.add_argument("--username", required=True)
@@ -127,7 +131,7 @@ def _link_info(args: argparse.Namespace, parser: argparse.ArgumentParser) -> dic
 _DISPATCH = {
     "feed": lambda c, a, _p: c.feed(a.limit, a.load_more_key),
     "get-post": lambda c, a, _p: c.get_post(a.post_id),
-    "post": lambda c, a, p: c.create_post(a.content, a.picture_keys, a.topic_ids, _link_info(a, p)),
+    "post": lambda c, a, p: c.create_post(a.content, a.picture_keys, a.topic_id, _link_info(a, p)),
     "delete-post": lambda c, a, _p: c.delete_post(a.post_id),
     "comment": lambda c, a, _p: c.add_comment(a.post_id, a.content, a.target_type),
     "delete-comment": lambda c, a, _p: c.delete_comment(a.comment_id, a.target_type),
@@ -149,12 +153,13 @@ def _warn_process_visible_tokens(argv: list[str]) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     """CLI entry point for API operations."""
+    use_utf8_stdout()
     argv = list(sys.argv[1:] if argv is None else argv)
     warn_process_visible_tokens(argv)
     parser = _build_parser()
     args = parser.parse_args(argv)
     tokens, token_file = resolve_cli_tokens(args, parser)
-    on_changed = (lambda updated: save_token_file(token_file, updated)) if token_file is not None else None
+    on_changed = refreshed_token_saver(token_file) if token_file is not None else None
     client = JikeClient(tokens, on_tokens_changed=on_changed)
     try:
         result = _DISPATCH[args.command](client, args, parser)

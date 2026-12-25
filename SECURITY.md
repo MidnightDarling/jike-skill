@@ -18,22 +18,27 @@ private histories, or proof of exploitation in public issues.
   Jike passwords. Sessions are created solely via QR scan (`jike auth`).
 - **Owner-only token persistence (`--out`)**: Use `jike auth --out PATH` (for
   example `~/.jike/tokens.json`) when saving credentials to disk. The CLI
-  rejects empty `--out ""`, directories, and symlinks *before* starting the QR
-  scan, then stages writes through an unpredictable `NamedTemporaryFile`,
-  applies `0600` permissions on POSIX, calls `fsync`, and atomically replaces
-  the destination. On non-POSIX systems (such as Windows), restrict the
-  destination directory or file ACL to your user account before storing tokens.
+  rejects empty `--out ""`, directories, symlinks, and folders it cannot write
+  to *before* starting the QR scan, then stages writes through an unpredictable
+  `NamedTemporaryFile`, applies `0600` permissions on POSIX, calls `fsync`, and
+  atomically replaces the destination. On non-POSIX systems (such as Windows),
+  restrict the destination directory or file ACL to your user account before
+  storing tokens.
 - **Zero-secret AI agent execution (`--token-file`)**: Prefer
   `--token-file PATH` (or `JIKE_TOKEN_FILE=PATH`) over `--access-token` /
   `--refresh-token` CLI flags. Keeping tokens in a file prevents secrets from
   entering LLM prompts, chat transcripts, or OS process lists (`ps`). When an
   HTTP `401` triggers token refresh, rotated tokens are atomically persisted
-  back to the same file (`0600` on POSIX).
+  back to the same file (`0600` on POSIX). If the file cannot be written, the
+  command still completes and warns on `stderr`.
 - **Single-source account isolation**: CLI credential flags override
   environment variables as a tier, and mixing `--token-file` with raw token
   flags (or mixing `JIKE_TOKEN_FILE` with `JIKE_ACCESS_TOKEN` /
   `JIKE_REFRESH_TOKEN`) exits `2` rather than combining credentials across
-  accounts. Token file paths are preserved literally (including spaces).
+  accounts. Token file paths are preserved literally (including spaces), except
+  that a leading `~/` always means the home folder, even when it was quoted.
+- **Misplaced tokens stay hidden**: Unknown or misplaced options are reported by
+  name only, so `jike feed --access-token ...` does not print the token.
 - **Ephemeral QR HTML cleanup**: Browser QR pages are created with
   unpredictable filenames and `0600` mode on POSIX, HTML-escape captions, and
   are unlinked automatically on normal exit, error, `SIGINT`, and `SIGTERM`.
@@ -55,8 +60,9 @@ sensitive personal identifiers that are rarely needed by AI agents—including
 - `--compact` (and Python SDK `jike.compact_response(...)`) uses an explicit
   public-field allowlist that strips private self-profile PII, client tracking
   blobs (`readTrackInfo`, `rollouts`), and mobile UI chrome while preserving
-  post/comment IDs, text, links, media URLs, counts, repost targets, and
-  `loadMoreKey` cursors (typically cutting payload size by **85–98%**).
+  post/comment IDs, text, links, picture URLs, video covers, counts, repost
+  targets, and `loadMoreKey` cursors (typically cutting payload size by
+  **85–98%**).
 - **Scope of redaction**: `--compact` removes private account-metadata fields
   from profile/user objects, but intentionally preserves public/visible post
   text, comments, usernames, and notification text so you or your agent can
@@ -78,12 +84,15 @@ sensitive personal identifiers that are rarely needed by AI agents—including
 - **Bounded streaming & default-deny MIME**: Image downloads enforce
   default-deny `Content-Type` (`jpeg`/`png`/`gif`/`webp`/`avif`), a `20 MB`
   size cap, and a shared `60s` wall-clock deadline that cancels slow trickle
-  sockets without leaving partial `.tmp` files.
+  sockets without leaving partial `.tmp` files. A trusted picture of another
+  type or over the size cap stays in the archive as a plain
+  `[Image not saved](...)` link; after a timeout or network error the remote
+  image stays embedded.
 - **Tracking-pixel & Markdown injection protection**: Untrusted third-party
   image hosts degrade to explicit `[External image](...)` links instead of
   auto-loading `![img](...)` embeds. Post text, bios, labels, remote URLs, and
   local percent-encoded image paths are escaped against HTML/script/link
-  injection.
+  injection, and no post's text can change how the entries after it render.
 
 ---
 

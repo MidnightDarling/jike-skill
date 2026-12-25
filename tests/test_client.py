@@ -401,12 +401,13 @@ class TestCreatePost:
 
         JikeClient(token_pair).create_post(
             "With metadata",
-            topic_ids=["topic-1"],
+            topic_id="topic-1",
             link_info={"title": "Example", "linkUrl": "https://example.com"},
         )
 
         body = mock_request.call_args[1]["json"]
-        assert body["topicIds"] == ["topic-1"]
+        assert body["submitToTopic"] == "topic-1"
+        assert "topicIds" not in body
         assert body["linkInfo"]["linkUrl"] == "https://example.com"
 
 
@@ -747,10 +748,10 @@ class TestBuildParser:
         parser = _build_parser()
         args = parser.parse_args([
             "--access-token", "a", "--refresh-token", "r",
-            "post", "--content", "Pic", "--topic-ids", "t1", "t2",
+            "post", "--content", "Pic", "--topic-id", "t1",
             "--link-title", "Example", "--link-url", "https://example.com",
         ])
-        assert args.topic_ids == ["t1", "t2"]
+        assert args.topic_id == "t1"
         assert args.link_title == "Example"
         assert args.link_url == "https://example.com"
 

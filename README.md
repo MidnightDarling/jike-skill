@@ -78,13 +78,13 @@ Read https://github.com/MidnightDarling/jike-skill/blob/main/SKILL.md
 ```bash
 # 1. Login — saves owner-only 0600 token JSON on POSIX (restrict file ACLs on Windows; omit --out for stdout)
 # 1. 登录 — 在 POSIX 上原子写入 0600 权限 token 文件（Windows 请限制文件 ACL；省略 --out 则输出到 stdout）
-# Note for AI agents: run `jike auth` asynchronously in the background and read the QR link from stderr!
-jike auth --out tokens.json
+# Note for AI agents: run this in the background and read the QR link from stderr!
+jike auth --out ~/.jike/tokens.json
 
 # 2A. Recommended for AI agents & stateless shells: --token-file (or JIKE_TOKEN_FILE)
 #     Zero secrets in LLM context/argv, and rotated 401 tokens auto-persist back to disk!
-jike --token-file tokens.json feed
-export JIKE_TOKEN_FILE="tokens.json"
+jike --token-file ~/.jike/tokens.json feed
+export JIKE_TOKEN_FILE=~/.jike/tokens.json
 
 # 2B. Alternatively, skip 2A and set both variables in your shell.
 # export JIKE_ACCESS_TOKEN="YOUR_ACCESS_TOKEN"
@@ -100,31 +100,31 @@ jike search --keyword "AI"
 jike post --content "Hello world"
 ```
 
-Use one credential source per command. Pass the same path to `auth --out` and `--token-file` or `JIKE_TOKEN_FILE`, including any spaces in the filename. On shared machines, avoid passing tokens via `--access-token` or `--refresh-token` (including `--access-token=...`), as process arguments can be visible to other local users.
+Use one credential source per command. Pass the same path to `auth --out` and `--token-file` or `JIKE_TOKEN_FILE`, including any spaces in the filename. Keep the file in your home folder as shown: a login saved inside a project is one `git add -A` away from being published. On shared machines, avoid passing tokens via `--access-token` or `--refresh-token` (including `--access-token=...`), as process arguments can be visible to other local users.
 
 ### Python SDK
 
-For an interactive QR login in Python, use `from jike import authenticate` and `tokens = authenticate()`. After a CLI login with `jike auth --out tokens.json`, reuse the file from the same directory; passing an `on_tokens_changed` callback (as shown below) persists refreshed tokens back to that file, while omitting it keeps refreshed tokens in memory.
+For an interactive QR login in Python, use `from jike import authenticate` and `tokens = authenticate()`. After a CLI login with `jike auth --out ~/.jike/tokens.json`, reuse that file; passing an `on_tokens_changed` callback (as shown below) persists refreshed tokens back to that file, while omitting it keeps refreshed tokens in memory.
 
 ```python
 from pathlib import Path
 import requests
 from jike import JikeClient
-from jike.types import load_token_file, save_token_file
+from jike.types import load_token_file, refreshed_token_saver
 
-token_path = Path("tokens.json")
+token_path = Path.home() / ".jike" / "tokens.json"
 tokens = load_token_file(token_path)
 
 with requests.Session() as session:
     client = JikeClient(
         tokens,
-        on_tokens_changed=lambda updated: save_token_file(token_path, updated),
+        on_tokens_changed=refreshed_token_saver(token_path),
         session=session,
     )
     feed = client.feed(limit=20)
     client.create_post(
         content="Hello with a topic and link",
-        topic_ids=["TOPIC_ID"],
+        topic_id="TOPIC_ID",
         link_info={"title": "Example", "linkUrl": "https://example.com"},
     )
     results = client.search(keyword="AI")
@@ -146,19 +146,19 @@ feed = client.feed(limit=20)
 
 ## All Commands / 全部命令
 
-API subcommands (`jike <api-subcommand>` / `jike-api`) write UTF-8 JSON to `stdout` and `{"error": "..."}` JSON to `stderr` on API/runtime errors (`exit 1`); pass `--compact` (either before or after the subcommand) to strip client UI metadata and private self-profile PII (cutting typical feed/notification payloads by ~85–90% while preserving IDs, content, links, pictures, stats, and `loadMoreKey`). `stderr` may also include plain-text warnings (for example when `--access-token` CLI flags are used), `jike auth --out PATH` writes no `stdout` (plain-text `stderr` on auth diagnostics/errors), `jike export -o -` streams Markdown to `stdout`, and CLI usage/argument or `--token-file` load errors write plain-text `argparse` messages to `stderr` (`exit 2`; bare `jike` prints help and exits `1`). Pass `--load-more-key` (string or JSON object like `'{"lastId":"..."}'`) from the previous response's `loadMoreKey` field to paginate (`notifications` nests its cursor at `list.loadMoreKey`). Note: `--username` is the Jike user handle/UUID (run `jike profile` with no arguments to look up your own `user.username`, or inspect `user.username` in feed/search results).
+API subcommands (`jike <api-subcommand>` / `jike-api`) write UTF-8 JSON to `stdout` and `{"error": "..."}` JSON to `stderr` on API/runtime errors (`exit 1`); pass `--compact` (either before or after the subcommand) to strip client UI metadata and private self-profile PII (cutting typical feed/notification payloads by ~85–90% while preserving IDs, content, links, pictures, stats, and `loadMoreKey`). `stderr` may also include plain-text warnings (for example when `--access-token` CLI flags are used), `jike auth --out PATH` writes no `stdout` (plain-text `stderr` on auth diagnostics/errors), `jike export -o -` streams Markdown to `stdout`, and CLI usage/argument or `--token-file` load errors write plain-text `argparse` messages to `stderr` (`exit 2`; bare `jike` prints help and exits `1`). Pass `--load-more-key` (string or JSON object like `'{"lastId":"..."}'`) from the previous response's `loadMoreKey` field to paginate (`notifications` nests its cursor at `list.loadMoreKey`). Note: `--username` is the Jike user handle/UUID (run `jike profile --compact` to look up your own `user.username` without printing private account fields, or read it from feed/search results: `user.username` in raw output, `author.username` with `--compact`).
 
 | Command | What it does | 功能 |
 |---------|-------------|------|
 | `jike auth` / `jike-auth` | QR login (`--out PATH` writes `0600` JSON on POSIX and suppresses stdout) | 扫码登录 |
 | `jike feed` | Following feed (`--limit`, `--load-more-key`) | 关注流 |
 | `jike get-post` | Fetch a single post by `--post-id` | 查看单条帖子 |
-| `jike post` | Create a post (`--content`, `--picture-keys`, `--topic-ids`, `--link-url`, `--link-title`) | 发帖 |
+| `jike post` | Create a post (`--content`, `--picture-keys`, `--topic-id`, `--link-url`, `--link-title`) | 发帖 |
 | `jike delete-post` | Delete a post (`--post-id`) | 删帖 |
 | `jike comment` | Comment on a post/repost (`--post-id`, `--content`, `--target-type ORIGINAL_POST\|REPOST`) | 评论 |
 | `jike delete-comment` | Delete a comment (`--comment-id`, `--target-type ORIGINAL_POST\|REPOST`) | 删评论 |
 | `jike search` | Search content (`--keyword`, `--limit`, `--load-more-key`) | 搜索 |
-| `jike profile` | Own profile (no args) or target profile (`--username`) | 用户资料（省略参数查自己） |
+| `jike profile` | Someone's profile (`--username`), or your own with `--compact` and no username | 用户资料（查自己时不带 `--username`，加 `--compact`） |
 | `jike followers` | List a user's followers (`--username`, `--limit`, `--load-more-key`) | 粉丝列表 |
 | `jike following` | List accounts a user follows (`--username`, `--limit`, `--load-more-key`) | 关注列表 |
 | `jike user-posts` | List a user's posts (`--username`, `--limit`, `--load-more-key`) | 用户帖子列表 |
@@ -177,7 +177,7 @@ Add `--compact` (before or after any read subcommand, e.g. `jike --token-file ~/
 | `jike profile` (self) | ~28 KB | **~0.4 KB** (PII stripped) | **-98.5%** |
 | `jike notifications` | ~101 KB | **~13.7 KB** | **-86.5%** |
 
-All IDs, content, media URLs, links, counts, repost targets, and pagination cursors (`loadMoreKey` / `list.loadMoreKey`) are preserved intact. See [SECURITY.md](SECURITY.md) for the full threat model and privacy policy.
+All IDs, content, picture URLs, video covers, links, counts, repost targets, and pagination cursors (`loadMoreKey` / `list.loadMoreKey`) are preserved intact. See [SECURITY.md](SECURITY.md) for the full threat model and privacy policy.
 
 ---
 
@@ -208,9 +208,11 @@ Default filenames preserve lowercase NFC letters, digits, `_`, and non-leading `
 
 Features / 功能:
 - **Single-client pooled pagination** — Reuses one `JikeClient` over a `requests.Session`, deduplicates post IDs, and detects non-advancing cursors before checkpoint writes / 单实例连接池翻页、按 ID 去重并防游标死循环
-- **SSRF-safe HTTPS image downloads** — Validates every redirect hop against HTTPS `IMAGE_HOST_SUFFIXES` (`okjike.com`, `ruguoapp.com`, `jellow.site`, extensible via comma-separated `JIKE_EXPORT_IMAGE_HOSTS`), enforces default-deny `Content-Type`, `20 MB` size cap, and `60s` transfer deadline, keys image caches by URL SHA-256 hash, and falls back to remote URLs on transient network errors / 逐跳校验 HTTPS 重定向防 SSRF、URL 哈希防串图、网络抖动不丢图
+- **SSRF-safe HTTPS image downloads** — Validates every redirect hop against HTTPS `IMAGE_HOST_SUFFIXES` (`okjike.com`, `ruguoapp.com`, `jellow.site`, extensible via comma-separated `JIKE_EXPORT_IMAGE_HOSTS`), enforces default-deny `Content-Type`, `20 MB` size cap, and `60s` transfer deadline, keys image caches by URL SHA-256 hash, and falls back to remote URLs on transient network errors. A picture that cannot be saved (unsupported type, over the size cap) stays in the Markdown as an `[Image not saved](...)` link / 逐跳校验 HTTPS 重定向防 SSRF、URL 哈希防串图、网络抖动不丢图，存不下的图片保留链接
 - **Tracking-pixel protection** — Untrusted third-party image hosts degrade to explicit `[External image](...)` links instead of auto-loading embeds / 第三方不可信图源自动降级为外链，防追踪像素
 - **Complete quote & repost fidelity** — Preserves both `REPOST` and non-`REPOST` `target` quote blocks along with multi-paragraph blank lines / 完整保留转发与引用动态及段落空行
+- **Readable archive** — Post times are local with their UTC offset, video posts show their cover, and no post's text can change how the entries after it render / 时间按本地时区标注，视频动态保留封面，一条动态的正文不会影响后面动态的排版
+- **Safe re-runs** — An export that finds no posts leaves an existing archive and checkpoint unchanged, and `--resume` says that newer posts are not fetched. Any other export replaces the archive, even with fewer posts; use a new `--output` to keep both / 没有取到动态时不覆盖旧归档，续跑时会说明不含新动态；其他情况都会替换旧归档，想保留旧的就换一个 `--output`
 - **Unicode & dotted usernames** — Supports CJK and dotted usernames cleanly while generating safe default filenames / 原生支持中文及带点号用户名
 
 ---
@@ -279,7 +281,8 @@ jike-skill/
     ├── client_cli.py
     ├── compact.py
     ├── export.py
-    └── export_utils.py
+    ├── export_utils.py
+    └── markdown.py
 ```
 
 ## Development / 开发

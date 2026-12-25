@@ -135,12 +135,16 @@ class JikeClient:
         self,
         content: str,
         picture_keys: Optional[list[str]] = None,
-        topic_ids: Optional[list[str]] = None,
+        topic_id: Optional[str] = None,
         link_info: Optional[dict[str, str]] = None,
     ) -> JikeResponse:
         body: dict[str, object] = {"content": content, "pictureKeys": picture_keys or []}
-        if topic_ids:
-            body["topicIds"] = topic_ids
+        if topic_id is not None:
+            if not topic_id.strip():
+                raise ValueError("topic_id must not be empty (omit it to post outside any topic)")
+            # Other clients found that `topicIds` is answered with HTTP 400 and this field works.
+            body["submitToTopic"] = topic_id
+            body["syncToPersonalUpdate"] = True
         if link_info:
             body["linkInfo"] = link_info
         return self._request("POST", "/1.0/originalPosts/create", json=body)
@@ -203,9 +207,12 @@ class JikeClient:
         return self._request("POST", "/1.0/personalUpdate/single", json=body)
 
     def profile(self, username: Optional[str] = None) -> JikeResponse:
-        if username:
-            return self._request("GET", f"/1.0/users/profile?username={_quoted(username)}")
-        return self._request("GET", "/1.0/users/profile")
+        """Another user's profile, or your own private one when ``username`` is omitted."""
+        if username is None:
+            return self._request("GET", "/1.0/users/profile")
+        if not username.strip():
+            raise ValueError("username must not be empty")
+        return self._request("GET", f"/1.0/users/profile?username={_quoted(username)}")
 
     def followers(
         self,

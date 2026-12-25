@@ -129,17 +129,19 @@ def test_export_to_markdown_writes_atomically(tmp_path):
 
 
 @patch("jike.export_utils.requests.get")
-def test_download_image_rejects_disallowed_extension(mock_get, tmp_path):
-    result = download_image(
-        "https://cdn.example.com/payload.svg",
-        tmp_path / "images",
-        tmp_path,
-        1,
-        "orig_1",
-    )
+def test_download_image_rejects_svg_by_its_content_type(mock_get, tmp_path):
+    mock_resp = MagicMock()
+    mock_resp.__enter__.return_value = mock_resp
+    mock_resp.__exit__.return_value = None
+    mock_resp.status_code = 200
+    mock_resp.headers = {"Content-Type": "image/svg+xml", "Content-Length": "5"}
+    mock_resp.iter_content.return_value = [b"<svg>"]
+    mock_get.return_value = mock_resp
+
+    result = download_image("https://cdn.ruguoapp.com/payload.svg", tmp_path / "images", tmp_path, 1, "orig_1")
 
     assert result is None
-    mock_get.assert_not_called()
+    assert list((tmp_path / "images").iterdir()) == []
 
 
 @patch("jike.export_utils.requests.get")

@@ -42,7 +42,7 @@ def test_compact_profile_strips_private_pii_and_ui_bloat():
             "bio": "Builder",
             "verified": True,
             "verifyMessage": "Creator",
-            "stats": {"followers": 120, "following": 15, "likes": 900, "posts": 7},
+            "stats": {"followers": 120, "following": 15, "likes": 900, "featuredPosts": 7},
         }
     }
     text = json.dumps(result)

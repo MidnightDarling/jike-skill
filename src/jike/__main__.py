@@ -14,7 +14,7 @@ USAGE = (
     "  comment          Comment on a post or repost\n"
     "  delete-comment   Delete a comment\n"
     "  search           Search content\n"
-    "  profile          User profile (omit --username for your own)\n"
+    "  profile          User profile (omit --username for your own, and add --compact)\n"
     "  followers        List a user's followers\n"
     "  following        List accounts a user follows\n"
     "  user-posts       List a user's posts\n"
